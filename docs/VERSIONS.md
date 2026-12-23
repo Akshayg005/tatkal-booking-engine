@@ -14,3 +14,4 @@ docs-scout has checked it against the official documentation.
 | ESLint | 10.17.0 | Lint | https://eslint.org/docs/latest/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | typescript-eslint | 8.77.0 | Lint rules for TypeScript | https://typescript-eslint.io/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | @eslint/js | 10.0.1 | ESLint's basic rules | https://eslint.org/docs/latest/use/configure/configuration-files | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
+| @types/node | 24.19.5 | Node's types, for the typecheck | https://www.npmjs.com/package/@types/node | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
