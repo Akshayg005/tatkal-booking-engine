@@ -1,0 +1,32 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - name: Start everything with the one command
+        run: docker compose up --build --wait --detach
+      - name: Ask the running server if it is healthy
+        run: curl --fail-with-body http://127.0.0.1:3000/health
+      - name: Show the logs if something failed
+        if: failure()
+        run: docker compose logs

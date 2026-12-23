@@ -7,10 +7,11 @@
 - Bootstrap: working agreement, subagents, hooks and docs files created.
 - Decision interview: records 0001 to 0007, SPEC.md agreed.
 - Package APIs confirmed by docs-scout.
+- Built: tooling, server with health check, one-command start, CI workflow, README.
 
 ## Next
 
-- Build in steps: one-command start, CI. Tooling and server are done.
+- Get CI green on GitHub.
 - Demos, attack, exit checks.
 
 ## Ideas parked for later gates
@@ -20,5 +21,4 @@
 
 ## Waiting on Akshay
 
-- Docker Desktop running, before the one-command start is built.
 - An empty GitHub repository, and a push by Akshay, so CI can run.

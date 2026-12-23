@@ -1,0 +1,6 @@
+# Leave everything out except what the image needs.
+*
+!package.json
+!package-lock.json
+!.npmrc
+!src
