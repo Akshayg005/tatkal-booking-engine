@@ -1,1 +1,1 @@
-- [Local probing pitfalls](reference_local_probing.md) — timeouts, log rotation, load that fills the pool, safe hook tests
+- [Local probing pitfalls](reference_local_probing.md) — timeouts, log rotation, load that fills the pool, safe hook tests, races on an own database

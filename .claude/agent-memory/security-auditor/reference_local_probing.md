@@ -19,4 +19,10 @@ metadata:
   under 5 s; one request at a time per connection is far slower and understates a flood.
 - For answer and log bypasses, build one throwaway app per case from src/app.ts: a schema that fails to compile stops the
   whole app. Use real PostgreSQL errors, because hand-made ones miss values that PostgreSQL puts in the message.
-- Run the tests with `node --test` directly. `npm test` first runs docker compose, which may touch the containers.
+- Do not run `npm test` while others work: it recreates the shared booking_test database. Use a database of your own.
+- For races, create your own database as the owner, run migrations/0001 and demo/demo-train.sql by hand, and start buildApp on it.
+  Do not call migrate(): it also changes booking_app, which belongs to the whole server and is shared with everyone.
+- To test what a role may do to itself (password, settings), use a throwaway role, never booking_app.
+- Bookings in the running service cannot be deleted by the server's user. Cancel the ones a probe makes.
+- Read `docker logs` of the db container too: PostgreSQL logs whole failed statements and rows (SEC-019).
+- Test races with 2, 20 and 200 callers and count status codes and the slowest answer. One at a time hides deadlocks.

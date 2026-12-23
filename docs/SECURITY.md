@@ -13,6 +13,9 @@ from this laptop. Where a finding gets worse once the service is on the internet
 
 Second audit: 2026-12-23, after the fixes for the first one. It re-tested SEC-001 to SEC-008 and added SEC-009 to SEC-013.
 Third audit: 2026-12-23, on commit `9e3da0a`. It re-tested SEC-005 and SEC-009 to SEC-012, and added SEC-014 and SEC-015.
+Fourth audit: 2026-12-23, on commit `de5f145`, the first bookings of Gate 1. It re-tested SEC-002, SEC-008, SEC-012, SEC-013 and
+SEC-014, and added SEC-016 to SEC-021. SQL built from input, slow regular expressions, and values in error answers were
+checked as well, without a finding.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -36,7 +39,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-002: the server logs in to the database as a superuser
 
 - **Severity:** Low (High once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `compose.yaml` lines 5 and 22
 - **Evidence:** `select rolsuper from pg_roles where rolname = current_user` as the app's user `booking` returns `t`.
   The PostgreSQL image makes `POSTGRES_USER` a superuser, and `DATABASE_URL` uses that same user.
@@ -45,6 +48,14 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Suggested fix:** When the first migration arrives in Gate 1, use two users: an owner that runs migrations, and an app user
   that can only read and write the tables it needs.
 - **Re-tested:** 2026-12-23, still open, planned for Gate 1. The same query still returns `t`.
+- **Re-tested:** 2026-12-23, fourth audit, fixed. From inside the app container, the server's own address logs in as `booking_app` with
+  `rolsuper: false`. In a database made for this audit, that user could not create or drop tables, run programs, read files or
+  password hashes, or choose a booking's id. What an SQL injection could still do, by design or by PostgreSQL's defaults:
+  - Read every passenger's name, cancel every booking, and make a cancelled booking active again.
+  - Store data without limit as large objects (`lo_from_bytea` worked), and connect to the `postgres` database and make temporary
+    tables there.
+  - Change its own password and time limits. This was tested with a throwaway user that has the same rights.
+  - The owner's password is a separate gap, see SEC-020.
 
 ### SEC-003: anyone can make the server query the database, without limit, through /health
 
@@ -144,8 +155,10 @@ For fixed findings, the location and evidence describe the code as it was before
   - It still misses `git \` followed by a new line and `commit`, and aliases. It also misses `git -P commit`, `git pull`,
     `git rebase` and `git am`.
   - It lets the commit through if this file is missing, or if a finding is written as `**Severity**: High`.
-  - CI is named as the real gate, but the GitHub repository is still empty and has no rule that requires CI to pass on `main`.
   - `onFailure: block` is a documented setting, but needs Claude Code 2.1.295 or later. Older versions were not tested.
+- **Re-tested:** 2026-12-23, fourth audit, still open. The hook has not changed, and misses the same commands as listed above.
+  The GitHub repository is now public and holds the commits up to `9e3da0a`, on which CI ran and passed. GitHub's public
+  API reports `main` as unprotected and without rules, so nothing there requires CI to pass before a change lands.
 
 ### SEC-009: one client can erase the log history in seconds
 
@@ -200,7 +213,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-012: logs will hold personal data once there is any
 
 - **Severity:** Low (Medium once real users exist)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/logging.ts` lines 10 and 17
 - **Evidence:** Database errors are logged with all their fields. A test error shaped like PostgreSQL's duplicate-key error
   wrote `"detail":"Key (phone)=(0000000000) already exists."` to the log. Query strings are logged in full as well:
@@ -218,10 +231,14 @@ For fixed findings, the location and evidence describe the code as it was before
     personal data and tokens out of paths.
   - Suggested: for a `DatabaseError` from `pg`, log `code`, `constraint`, `table` and only the `at ...` lines of the stack
     (checked: they do not hold the value). Cut every other message to a fixed length.
+- **Re-tested:** 2026-12-23, fourth audit, fixed for the server's own log. Real PostgreSQL errors for a bad integer, UUID (110 KB of
+  text) and date each wrote about 390 bytes without the value. A 100 KB message of our own wrote 730 bytes. After booking with
+  a marked name, and sending broken JSON that contained it, the name was not in the log. Two gaps are now findings of
+  their own: ids in the logged address (SEC-017), and the database's own log (SEC-019).
 
 ### SEC-013: a request still running 5 seconds into a shutdown loses its answer, but its work goes on
 
-- **Severity:** Low (Medium once there are bookings and payments)
+- **Severity:** Low (Medium once deployed, or once there are payments)
 - **Status:** open
 - **Location:** `src/app.ts` line 50
 - **Evidence:** In a throwaway app, a 6.5 s request was running when the app closed. Its client was cut off after 5.2 s with
@@ -231,7 +248,12 @@ For fixed findings, the location and evidence describe the code as it was before
   pay twice or hold two berths.
 - **Suggested fix:** Keep every route's total time under 5 s. When bookings arrive, make repeating a request safe with an
   idempotency key, and do each change in one transaction.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-23, fourth audit, still open, and bookings now make it real:
+  - Booking runs two queries. Each may wait 2 s for a connection and then run for 2 s, so one request can take about 8 s
+    by calculation, which is more than the 5 s limit. With two tables locked in a test database, one took 3.5 s without waiting
+    for the pool.
+  - Five clients sent a booking and hung up 2 ms later. Three berths stayed sold. Those clients never got an id, so they cannot cancel,
+    and trying again takes a second berth. Safe retries are planned for Gate 2.
 
 ### SEC-014: an answer sent as text skips the check for undeclared fields
 
@@ -251,7 +273,16 @@ For fixed findings, the location and evidence describe the code as it was before
   mark. Tested in a throwaway app: strings and buffers then gave a 500, while objects, empty answers, redirects, 404s
   and `/health` still worked. It does not catch `reply.serializer()`. Also add `errorHandler`, `schemaErrorFormatter` and
   `logLevel` to `FORBIDDEN_OPTIONS`, and forbid the `set...` methods and `reply.serializer` with a lint rule.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-23, fourth audit, partly fixed, so still open. Text, buffers, both kinds of stream and a web `Response` now give a 500, also
+  under an undeclared status or from an `onRequest` hook. `errorHandler`, `schemaErrorFormatter` and `logLevel` stop the server from
+  starting. The lint rule catches `reply.serializer`, `setSerializerCompiler`, `setReplySerializer` and `setValidatorCompiler`.
+  No route uses what remains:
+  - A route's own `onSend` hook runs after our check. One that replaced the answer with text sent `aadhaar` to the client with a 200.
+  - `reply.hijack()` with `reply.raw.end(text)` did the same.
+  - A plugin's `setErrorHandler` and `setSchemaErrorFormatter` showed an internal message, and its `setNotFoundHandler` sent the undeclared
+    field. The lint rule accepts all three, and `reply.raw`.
+  - Suggested: add `onSend` to `FORBIDDEN_OPTIONS`, and add `setErrorHandler`, `setSchemaErrorFormatter`, `setNotFoundHandler`, `hijack` and
+    `raw` to the lint rule, with an exception for `src/errors.ts`.
 
 ### SEC-015: every client has the same address in the log
 
@@ -265,6 +296,106 @@ For fixed findings, the location and evidence describe the code as it was before
   would treat all users as one, so the attacker could lock everybody out.
 - **Suggested fix:** When the deployment is chosen, set Fastify's `trustProxy` to exactly the proxy in front of it, never to
   `true`, because then anyone can forge an address. Settle this before per-address rate limits in Gate 4.
+- **Re-tested:** not yet
+
+### SEC-016: a few buyers at the same moment stall every booking for seconds
+
+- **Severity:** Medium (High once deployed)
+- **Status:** open
+- **Location:** `src/bookings.ts` lines 43 to 62, `src/db.ts` lines 8 to 10
+- **Evidence:** Every buyer picks the same first free berth. Two inserts can then each wait for the other, and PostgreSQL ends such a
+  deadlock only after a second. Against the running service, 5 rounds of 20 buyers at once gave 27 bookings, 66 times `just_sold` and
+  7 answers of 500, the slowest after 2.1 s. The log shows code `40P01` (deadlock) twice and `57014` (over the 2 s limit) five times.
+  The same code on a separate database:
+
+  | Buyers at once | Rounds | Booked | `just_sold` or `sold_out` | 500 | Slowest |
+  |---|---|---|---|---|---|
+  | 2 | 20 | 30 | 8 | 2 | 1.1 s |
+  | 20 | 20 | 113 | 184 | 103 | 3.1 s |
+  | 200 | 4 | 98 | 166 | 536 | 3.3 s |
+
+  Most of the 500s at 200 buyers are `timeout exceeded when trying to connect`: the waiting inserts hold all 10 connections.
+  No berth was sold twice.
+- **Attack:** An attacker without a login sends 20 bookings at once, again and again. All 10 database connections wait on each other, and
+  most real buyers get an error although berths are free. A normal rush does the same without any attacker.
+- **Suggested fix:** Add `ON CONFLICT ON CONSTRAINT no_berth_sold_twice DO NOTHING` to the insert. Tested on the separate database: no errors,
+  the slowest took 29 ms with 20 buyers and 166 ms with 200. An empty result then means either `just_sold` or `sold_out`, so the code
+  must tell them apart. Taking `pg_advisory_xact_lock` per run first also gave no errors, and all 20 buyers got a berth, but it
+  makes them queue (slowest 279 ms and 766 ms). Which one to use belongs to the Gate 2 decision. Add a test with 20 buyers at once.
+- **Re-tested:** not yet
+
+### SEC-017: a booking's id is the only permission, and it is written to the log
+
+- **Severity:** Low (High once deployed)
+- **Status:** open
+- **Location:** `src/routes/bookings.ts` lines 59 to 65, `src/logging.ts` line 16
+- **Evidence:** One client booked. A second one, with nothing but the id, got `200` from `GET /bookings/<id>` and
+  `200 ... "status":"cancelled"` from `POST /bookings/<id>/cancel`, also with `Origin: http://evil.example`. The log holds the
+  full address: `"url":"/bookings/01a2a3fc-9c71-776f-80e3-f7cc32f767b3/cancel"`. Ids cannot be guessed in practice, no route lists them,
+  and no answer contains the passenger's name. `docs/STATE.md` states the missing sign-in.
+- **Attack:** Someone who can read the log, or a copy of it, collects the ids. They then cancel those bookings and take the berths.
+- **Suggested fix:** Now: log the route's pattern, `/bookings/:id`, instead of the address (`request.routeOptions.url`). Before deploying: sign-in, and
+  a check in the SQL itself that the booking belongs to the caller, with the same 404 for "not yours" and "does not exist".
+- **Re-tested:** not yet
+
+### SEC-018: one client can take every berth, and fill the database
+
+- **Severity:** Low (High once deployed)
+- **Status:** open
+- **Location:** `src/routes/bookings.ts` lines 50 to 57, `src/bookings.ts` lines 43 to 55
+- **Evidence:** On a separate database, one client that sent one request at a time took all 136 berths of the demo train in 1.2 s. Booking and
+  cancelling in a loop made 245 rounds in 3 s, and all 245 cancelled rows stayed, passenger names included. Nothing removes
+  them, and the server's database user is not allowed to.
+- **Attack:** In the first second of the rush, a script books the whole train under invented names. Or it books and cancels all night until the
+  disk is full.
+- **Suggested fix:** Before deploying: a limit on active bookings per signed-in user and train, and rate limits (Gate 4). Decide how long
+  cancelled bookings and names are kept, and let a separate job with its own database user remove them.
+- **Re-tested:** not yet
+
+### SEC-019: the database's own log holds a password and personal data
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `src/migrate.ts` lines 26 and 62, `compose.yaml` lines 15 to 25
+- **Evidence:** PostgreSQL writes a failed statement to its log, whole. The `db` container's log already held four times
+  `ERROR: tuple concurrently updated` followed by `STATEMENT: ALTER ROLE booking_app LOGIN PASSWORD '...'`, with the password readable. The lock
+  in `migrate()` counts per database, but users belong to the whole server. Two runners on different databases therefore got the lock
+  at the same time, and the second one failed in this way (reproduced with a throwaway user).
+  The same log also holds `DETAIL: Failing row contains (..., Asha, ...)` from a test, which is a whole booking with its name. The routes refuse
+  such input first today.
+- **Attack:** Someone who can read the database's log, but not the database, finds the server's password there and logs in with it. Names
+  from failed inserts are there to read as well.
+- **Suggested fix:** Start PostgreSQL with `log_min_error_statement=panic`, which leaves out the statement, and `log_error_verbosity=terse`, which leaves
+  out `DETAIL`. Set the password only when it has to change, or send a SCRAM hash instead of the password. A value can still
+  appear in the message itself, so keep checking input in the routes. These settings were not tested.
+- **Re-tested:** not yet
+
+### SEC-020: the owner's password is public, and works from inside the app container
+
+- **Severity:** Low (High once deployed)
+- **Status:** open
+- **Location:** `compose.yaml` lines 19 to 22, 39, 40 and 54
+- **Evidence:** The passwords of both database users are written in this public repository, as values for local use. The app container does not get
+  the owner's password in its settings, but it shares a network with the database. A script inside it logged in with the published
+  owner's password and got `current_user: 'booking', rolsuper: true`. From outside, the port answers on this laptop only.
+- **Attack:** An attacker who gets code running in the server reads the owner's password on GitHub. They are superuser again, and the limited
+  user from SEC-002 no longer protects anything.
+- **Suggested fix:** Before deploying: take both passwords from secrets outside the repository, with no default, so that a missing one stops the start.
+  Use new values, do not publish the database port, turn `DEMO_DATA` off, and encrypt the connection if the database is on another
+  machine. An owner that is not a superuser would be better still.
+- **Re-tested:** not yet
+
+### SEC-021: a passenger's name may contain invisible characters that change how it reads
+
+- **Severity:** Low
+- **Status:** open
+- **Location:** `src/routes/bookings.ts` line 22
+- **Evidence:** The name `A`, U+202E (turns the text direction around), `evil`, U+200B (invisible), U+2028 (line separator), `x<script>` got a 201.
+  The pattern refuses control characters (`Cc`) but not these. No answer or log shows a name today.
+- **Attack:** Someone books under a name that looks like another one on a ticket or an admin page. The checker reads a different name than the
+  one that is stored.
+- **Suggested fix:** Refuse U+2028, U+2029 and the direction characters U+202A to U+202E and U+2066 to U+2069. Keep U+200C and U+200D, because Indian scripts
+  need them. Any later page must escape names, so `<` itself is not the problem.
 - **Re-tested:** not yet
 
 <!-- Format for each finding:
