@@ -22,7 +22,8 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/check-commit.mjs"],
-            "timeout": 600
+            "timeout": 600,
+            "onFailure": "block"
           }
         ]
       }

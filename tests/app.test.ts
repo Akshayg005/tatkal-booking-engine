@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appForTest } from './helpers.ts';
+import { buildApp } from '../src/app.ts';
+import { createPool } from '../src/db.ts';
+import { NO_FIELDS } from '../src/route-rules.ts';
+import { DATABASE_URL, appForTest } from './helpers.ts';
 
-const answer = { response: { 200: { type: 'object', properties: { berth: { type: 'integer' } } } } };
+const answer = {
+  querystring: NO_FIELDS,
+  response: { 200: { type: 'object', properties: { berth: { type: 'integer' } } } },
+};
 const holdBody = {
   type: 'object',
   required: ['berth'],
@@ -32,9 +38,9 @@ test('an unknown body field is rejected, not silently dropped', async (t) => {
 test('a route that does not declare what it expects cannot be added', (t) => {
   const app = appForTest(t);
   const handler = () => ({});
-  assert.throws(() => app.get('/no-schema', handler), /GET \/no-schema must declare/);
-  assert.throws(() => app.post('/no-body', { schema: answer }, handler), /must declare.*body/);
-  assert.throws(() => app.get('/berths/:id', { schema: answer }, handler), /must declare.*params/);
+  assert.throws(() => app.get('/no-schema', handler), /GET \/no-schema must declare its response; must declare its querystring/);
+  assert.throws(() => app.post('/no-body', { schema: answer }, handler), /no-body must declare its body$/);
+  assert.throws(() => app.get('/berths/:id', { schema: answer }, handler), /:id must declare its params$/);
 });
 
 test('an internal error is hidden from the client', async (t) => {
@@ -51,4 +57,30 @@ test('an unknown address answers 404 in the same shape as other errors', async (
   const response = await appForTest(t).inject({ method: 'GET', url: '/nope' });
   assert.equal(response.statusCode, 404);
   assert.deepEqual(response.json(), { error: 'not_found', message: 'There is nothing at this address.' });
+});
+
+test('a request problem keeps its own status, such as 413 for a body that is too big', async (t) => {
+  const app = appForTest(t);
+  app.post('/try', { schema: { ...answer, body: holdBody } }, () => ({}));
+  const response = await app.inject({ method: 'POST', url: '/try', payload: { berth: 1, note: 'x'.repeat(2_000_000) } });
+  assert.equal(response.statusCode, 413);
+});
+
+test('a route can declare that it takes no body', async (t) => {
+  const app = appForTest(t);
+  app.delete('/try', { schema: { ...answer, body: { type: 'null' } } }, () => ({}));
+  assert.equal((await app.inject({ method: 'DELETE', url: '/try' })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'DELETE', url: '/try', payload: { berth: 1 } })).statusCode, 400);
+});
+
+test('an address that cannot be read is refused in the same shape as other errors', async (t) => {
+  const response = await appForTest(t).inject({ method: 'GET', url: '/%zz' });
+  assert.equal(response.statusCode, 400);
+  assert.deepEqual(response.json(), { error: 'bad_request', message: 'The address is not valid.' });
+});
+
+test('closing the app closes its database connections', async () => {
+  const pool = createPool(DATABASE_URL);
+  await buildApp({ pool, logger: false }).close();
+  assert.equal(pool.ended, true);
 });

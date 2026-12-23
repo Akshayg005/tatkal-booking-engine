@@ -5,9 +5,13 @@ import { createPool } from './db.ts';
 const config = readConfig(process.env);
 const app = buildApp({ pool: createPool(config.databaseUrl), logger: { level: config.logLevel } });
 
-// Finish the requests already in progress, then close the database connections.
 async function shutdown(signal: string): Promise<void> {
   app.log.info(`${signal} received, shutting down`);
+  // Docker kills us after 10 seconds. Stop just before that, so the log says what happened.
+  setTimeout(() => {
+    app.log.error('shutdown took too long, stopping anyway');
+    process.exit(1);
+  }, 8_000).unref();
   try {
     await app.close();
   } catch (error) {
