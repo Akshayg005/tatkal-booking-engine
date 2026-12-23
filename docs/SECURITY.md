@@ -16,6 +16,8 @@ Third audit: 2026-12-23, on commit `9e3da0a`. It re-tested SEC-005 and SEC-009 t
 Fourth audit: 2026-12-23, on commit `de5f145`, the first bookings of Gate 1. It re-tested SEC-002, SEC-008, SEC-012, SEC-013 and
 SEC-014, and added SEC-016 to SEC-021. SQL built from input, slow regular expressions, and values in error answers were
 checked as well, without a finding.
+Fifth audit: 2026-12-24, on commit `10b7a98`. It re-tested SEC-013, SEC-014, SEC-016, SEC-017 (the log part), SEC-019 and SEC-021, and
+added SEC-022 and SEC-023. Races and failures ran in a throwaway PostgreSQL with the same image and settings.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -56,6 +58,8 @@ For fixed findings, the location and evidence describe the code as it was before
     tables there.
   - Change its own password and time limits. This was tested with a throwaway user that has the same rights.
   - The owner's password is a separate gap, see SEC-020.
+- **Re-tested:** 2026-12-24, fifth audit. Since migration 0002, `booking_app` can no longer bring a cancelled booking back: an `UPDATE` and a `MERGE`
+  both failed with `a cancelled booking stays cancelled`, and it may not switch the trigger off. The rest of the list above still holds.
 
 ### SEC-003: anyone can make the server query the database, without limit, through /health
 
@@ -254,6 +258,10 @@ For fixed findings, the location and evidence describe the code as it was before
     for the pool.
   - Five clients sent a booking and hung up 2 ms later. Three berths stayed sold. Those clients never got an id, so they cannot cancel,
     and trying again takes a second berth. Safe retries are planned for Gate 2.
+- **Re-tested:** 2026-12-24, fifth audit, still open, and shown to sell twice. In a throwaway PostgreSQL where every save hung (it waited for a
+  copy of the database that does not exist), a booking got a 500 after 2.6 s with `Query read timeout`. That is our own limit of 2.5 s. PostgreSQL's
+  limit of 2 s did not fire, because it does not stop a save that is already waiting. The berth was sold all the same. Once
+  saves worked again, the same request got a 201 for a second berth. A 500 therefore does not mean "not booked".
 
 ### SEC-014: an answer sent as text skips the check for undeclared fields
 
@@ -283,6 +291,13 @@ For fixed findings, the location and evidence describe the code as it was before
     field. The lint rule accepts all three, and `reply.raw`.
   - Suggested: add `onSend` to `FORBIDDEN_OPTIONS`, and add `setErrorHandler`, `setSchemaErrorFormatter`, `setNotFoundHandler`, `hijack` and
     `raw` to the lint rule, with an exception for `src/errors.ts`.
+- **Re-tested:** 2026-12-24, fifth audit, almost fixed, but still open. Everything listed as remaining above is now refused, either when the server starts
+  (`onSend` on a route) or by the lint rule (`setErrorHandler`, `setSchemaErrorFormatter`, `setNotFoundHandler`, `hijack`, `raw`). Schemas with
+  `content`, `$ref`, `format: 'unsafe'`, a list of types or loose `items` stop the server as well. What remains:
+  - `addHook('onSend', ...)` on the app or in a plugin still runs after our check. One that replaced the answer with text sent
+    `aadhaar` to the client with a 200. A comment warns about it, but the lint rule accepts it. No such hook exists today.
+  - Suggested: `no-restricted-syntax` with `CallExpression[callee.property.name='addHook'][arguments.0.value='onSend']`, allowed only in
+    `src/app.ts` and `src/route-rules.ts`. Tested: it reports `onSend` and leaves `onRequest` alone.
 
 ### SEC-015: every client has the same address in the log
 
@@ -301,7 +316,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-016: a few buyers at the same moment stall every booking for seconds
 
 - **Severity:** Medium (High once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/bookings.ts` lines 43 to 62, `src/db.ts` lines 8 to 10
 - **Evidence:** Every buyer picks the same first free berth. Two inserts can then each wait for the other, and PostgreSQL ends such a
   deadlock only after a second. Against the running service, 5 rounds of 20 buyers at once gave 27 bookings, 66 times `just_sold` and
@@ -322,7 +337,10 @@ For fixed findings, the location and evidence describe the code as it was before
   the slowest took 29 ms with 20 buyers and 166 ms with 200. An empty result then means either `just_sold` or `sold_out`, so the code
   must tell them apart. Taking `pg_advisory_xact_lock` per run first also gave no errors, and all 20 buyers got a berth, but it
   makes them queue (slowest 279 ms and 766 ms). Which one to use belongs to the Gate 2 decision. Add a test with 20 buyers at once.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-24, fifth audit, fixed. Against the running service, 10 rounds of 20 buyers and 2 rounds of 60 gave only 201 and 409, and the
+  slowest answer took 129 ms. In the throwaway database, 40 rounds of 2, 20 of 20 and 6 of 200 buyers gave no 500 either (slowest 1.8 s, with
+  200). Neither did 40 clients that booked and cancelled mixed journeys for 8 s. No berth was sold twice. Most buyers in a race still
+  get `just_sold` while other berths are free, which is a Gate 2 decision.
 
 ### SEC-017: a booking's id is the only permission, and it is written to the log
 
@@ -336,7 +354,9 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Attack:** Someone who can read the log, or a copy of it, collects the ids. They then cancel those bookings and take the berths.
 - **Suggested fix:** Now: log the route's pattern, `/bookings/:id`, instead of the address (`request.routeOptions.url`). Before deploying: sign-in, and
   a check in the SQL itself that the booking belongs to the caller, with the same 404 for "not yours" and "does not exist".
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-24, fifth audit. The log part is fixed: after 84 bookings, and requests with an id in 20 differently written addresses, no
+  whole id was in the log. Known addresses appear as `/bookings/:id`, others as their first 20 characters at most. At worst that is `/01a2a44b-bca1-7555-`, which
+  leaves out the 62 random bits. The finding stays open for sign-in (Gate 6).
 
 ### SEC-018: one client can take every berth, and fill the database
 
@@ -355,7 +375,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-019: the database's own log holds a password and personal data
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/migrate.ts` lines 26 and 62, `compose.yaml` lines 15 to 25
 - **Evidence:** PostgreSQL writes a failed statement to its log, whole. The `db` container's log already held four times
   `ERROR: tuple concurrently updated` followed by `STATEMENT: ALTER ROLE booking_app LOGIN PASSWORD '...'`, with the password readable. The lock
@@ -368,7 +388,12 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Suggested fix:** Start PostgreSQL with `log_min_error_statement=panic`, which leaves out the statement, and `log_error_verbosity=terse`, which leaves
   out `DETAIL`. Set the password only when it has to change, or send a SCRAM hash instead of the password. A value can still
   appear in the message itself, so keep checking input in the routes. These settings were not tested.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-24, fifth audit, fixed. A failed `ALTER ROLE ... PASSWORD` in the running database left only
+  `ERROR: role "audit_nobody" does not exist` in its log, without the password. In the throwaway database, a refused row left no name. Twelve runners on
+  four databases, with two different passwords, all succeeded. The server's user may not change either setting. What to remember:
+  - The message itself can still hold a value: `invalid input syntax for type integer: "AUDIT-VALUE"`. The routes refuse such input first.
+  - The settings live in `compose.yaml`, so a database that is hosted elsewhere needs them again.
+  - The output of `setup.ts` is a separate gap, see SEC-022.
 
 ### SEC-020: the owner's password is public, and works from inside the app container
 
@@ -388,7 +413,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-021: a passenger's name may contain invisible characters that change how it reads
 
 - **Severity:** Low
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/routes/bookings.ts` line 22
 - **Evidence:** The name `A`, U+202E (turns the text direction around), `evil`, U+200B (invisible), U+2028 (line separator), `x<script>` got a 201.
   The pattern refuses control characters (`Cc`) but not these. No answer or log shows a name today.
@@ -396,6 +421,38 @@ For fixed findings, the location and evidence describe the code as it was before
   one that is stored.
 - **Suggested fix:** Refuse U+2028, U+2029 and the direction characters U+202A to U+202E and U+2066 to U+2069. Keep U+200C and U+200D, because Indian scripts
   need them. Any later page must escape names, so `<` itself is not the problem.
+- **Re-tested:** 2026-12-24, fifth audit, fixed. The name above now gets a 400, and so did 18 other names, each with an invisible, direction-changing, private-use or broken
+  character. Names in Devanagari and with U+200C or U+200D still get a 201. Blanks other than the normal space (U+00A0, U+3000,
+  U+2800) are accepted, which is harmless here. The pattern is not slow: a million characters took at most 98 ms without the length limit.
+  With that limit in front of it, such a request was refused in 41 ms.
+
+### SEC-022: a failed migration prints personal data
+
+- **Severity:** Low (Medium once real users exist)
+- **Status:** open
+- **Location:** `src/migrate.ts` line 64, `src/setup.ts` line 10
+- **Evidence:** In a throwaway database with two bookings under the same name, a new file `CREATE UNIQUE INDEX one_name ON bookings (passenger_name)` failed.
+  `setup.ts` printed the whole PostgreSQL error, including `detail: 'Key (passenger_name)=(AUDIT-NAME) is duplicated.'` and the text of the file.
+  PostgreSQL's own log held neither, thanks to SEC-019. Both existing files work, so nothing is printed today.
+- **Attack:** A migration fails on the live service, and its output lands in the deployment log. Everyone who can read that log sees passengers' data,
+  although they may not read the database.
+- **Suggested fix:** Catch the error in `setup.ts`, print it through `logSerializers.err` together with the name of the file, and exit with 1. Do not
+  attach the PostgreSQL error as `cause`, because Node prints that in full.
+- **Re-tested:** not yet
+
+### SEC-023: the server's database user can block every migration, without an error
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `src/migrate.ts` lines 31 to 38
+- **Evidence:** `migrate()` waits for a lock with a fixed, published number, and has no time limit. PostgreSQL lets every user take such a lock. While
+  `booking_app` held it in a throwaway database, `migrate()` was still waiting after 8 s and had printed nothing. It finished as soon as the lock was
+  released. The first lock is in the `postgres` database, which `booking_app` may connect to as well, so one held lock there stops the
+  runners for all databases.
+- **Attack:** An attacker who got into the server keeps the lock. The repaired version cannot start, because its migration step waits forever.
+  A forgotten runner that hangs has the same effect.
+- **Suggested fix:** `SET LOCAL lock_timeout` right after `BEGIN`, so that the step fails with a clear message, and
+  `REVOKE CONNECT ON DATABASE postgres FROM PUBLIC`. Neither was tested.
 - **Re-tested:** not yet
 
 <!-- Format for each finding:

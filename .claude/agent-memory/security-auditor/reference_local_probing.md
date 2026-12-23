@@ -26,3 +26,7 @@ metadata:
 - Bookings in the running service cannot be deleted by the server's user. Cancel the ones a probe makes.
 - Read `docker logs` of the db container too: PostgreSQL logs whole failed statements and rows (SEC-019).
 - Test races with 2, 20 and 200 callers and count status codes and the slowest answer. One at a time hides deadlocks.
+- Best place for destructive tests: a PostgreSQL container of your own on another port, with the image and command from compose.yaml.
+  There migrate(), booking_app and server-wide settings are safe to change. Remove it with `docker rm -f -v`, or its volume stays behind.
+- To make every save hang: `ALTER SYSTEM SET synchronous_standby_names='nobody'`, then `SELECT pg_reload_conf()`.
+- Above about 300 new connections at once, Windows refuses some (ECONNREFUSED). That is the laptop, not the service.
