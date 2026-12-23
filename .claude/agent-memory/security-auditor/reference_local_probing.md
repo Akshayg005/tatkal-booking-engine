@@ -30,3 +30,5 @@ metadata:
   There migrate(), booking_app and server-wide settings are safe to change. Remove it with `docker rm -f -v`, or its volume stays behind.
 - To make every save hang: `ALTER SYSTEM SET synchronous_standby_names='nobody'`, then `SELECT pg_reload_conf()`.
 - Above about 300 new connections at once, Windows refuses some (ECONNREFUSED). That is the laptop, not the service.
+- To test setup.ts with a failing migration, copy src, migrations, demo and package.json to the scratchpad and link node_modules. Try a cast and a
+  RAISE as well as a constraint: their values are in the message, not in `detail` (SEC-022). Remove the link with Node's rmdirSync, never `rm -r`.

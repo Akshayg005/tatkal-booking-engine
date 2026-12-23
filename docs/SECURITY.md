@@ -18,6 +18,8 @@ SEC-014, and added SEC-016 to SEC-021. SQL built from input, slow regular expres
 checked as well, without a finding.
 Fifth audit: 2026-12-24, on commit `10b7a98`. It re-tested SEC-013, SEC-014, SEC-016, SEC-017 (the log part), SEC-019 and SEC-021, and
 added SEC-022 and SEC-023. Races and failures ran in a throwaway PostgreSQL with the same image and settings.
+Sixth audit: 2026-12-24, on commit `ef184e3`. It re-tested SEC-014, SEC-022 and SEC-023 in a throwaway PostgreSQL, and checked the new `RESET`
+after each migration file, without a new finding.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -266,7 +268,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-014: an answer sent as text skips the check for undeclared fields
 
 - **Severity:** Low (High if a later route returns passenger data this way)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/route-rules.ts` lines 14 and 49 to 58
 - **Evidence:** In throwaway apps, a route with a strict 200 schema sent the undeclared `aadhaar` field to the client when its
   handler returned `JSON.stringify(row)`, a buffer, a stream or a web `Response`. The same happened with a string under
@@ -298,6 +300,10 @@ For fixed findings, the location and evidence describe the code as it was before
     `aadhaar` to the client with a 200. A comment warns about it, but the lint rule accepts it. No such hook exists today.
   - Suggested: `no-restricted-syntax` with `CallExpression[callee.property.name='addHook'][arguments.0.value='onSend']`, allowed only in
     `src/app.ts` and `src/route-rules.ts`. Tested: it reports `onSend` and leaves `onRequest` alone.
+- **Re-tested:** 2026-12-24, sixth audit, fixed. The lint rule now reports `addHook('onSend', ...)` in `src/routes/bookings.ts`, `src/server.ts` and `src/errors.ts`,
+  also inside a plugin, and allows it only in `src/app.ts` and `src/route-rules.ts`. It is a guard against mistakes, not against intent: the name
+  of the hook in a variable or between backticks, and `app['addHook'](...)`, still pass. Hooks of an installed plugin are not linted, so look for `onSend`
+  before adding one. No code uses any of these today.
 
 ### SEC-015: every client has the same address in the log
 
@@ -438,12 +444,19 @@ For fixed findings, the location and evidence describe the code as it was before
   although they may not read the database.
 - **Suggested fix:** Catch the error in `setup.ts`, print it through `logSerializers.err` together with the name of the file, and exit with 1. Do not
   attach the PostgreSQL error as `cause`, because Node prints that in full.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-24, sixth audit, partly fixed, so still open. A failed unique index or `CHECK` no longer shows the row, a wrong password or address does not
+  show the password, and every failure ends with exit code 1. What remains:
+  - `migrate()` copies PostgreSQL's message into its own error, and `logSerializers.err` prints the message of such an error. Two files still
+    showed a name: `SELECT passenger_name::date` gave `invalid input syntax for type date: "AUDIT-NAME"`, and a `RAISE EXCEPTION` with a value gave
+    `bad row AUDIT-NAME`. Neither existing file does this.
+  - Suggested: throw `migration <file> failed` without PostgreSQL's message, and let `setup.ts` also print `logSerializers.err(error.cause)`. Tested in a
+    copy: the name was gone in both cases, and the file, the code and the constraint were still shown.
+  - PostgreSQL's own log keeps that message too (see SEC-019), so a migration should not put values into messages.
 
 ### SEC-023: the server's database user can block every migration, without an error
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/migrate.ts` lines 31 to 38
 - **Evidence:** `migrate()` waits for a lock with a fixed, published number, and has no time limit. PostgreSQL lets every user take such a lock. While
   `booking_app` held it in a throwaway database, `migrate()` was still waiting after 8 s and had printed nothing. It finished as soon as the lock was
@@ -453,7 +466,16 @@ For fixed findings, the location and evidence describe the code as it was before
   A forgotten runner that hangs has the same effect.
 - **Suggested fix:** `SET LOCAL lock_timeout` right after `BEGIN`, so that the step fails with a clear message, and
   `REVOKE CONNECT ON DATABASE postgres FROM PUBLIC`. Neither was tested.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-24, sixth audit, fixed: the wait now ends with an error. With `booking_app` holding the lock in `booking`, holding it in `postgres`, or in the
+  middle of changing its own password, `setup.ts` stopped after 30 s each time, with exit code 1 and code `55P03` (lock not available). What to remember:
+  - The user can still make every setup fail for as long as it keeps the lock. When that happens, end its connections with `pg_terminate_backend`, or stop
+    the old server before the setup.
+  - `REVOKE CONNECT ON DATABASE postgres FROM PUBLIC` is not needed for this finding: the user can take the same lock in `booking`, where it has to
+    connect. It is still worth doing before deploying, because it stops the temporary tables from SEC-002 and keeps one service from blocking the
+    setup of another on the same PostgreSQL. Tested: it locks `booking_app` out of `postgres`, and `setup.ts` still works.
+  - The 30 s count for each statement. While an `ALTER TABLE bookings` waited behind an open transaction, a normal read of `bookings` also waited, and hit
+    its limit of 2 s. On a live service, use a shorter limit for such a file.
+  - A second runner now also fails if the first one needs more than 30 s. Running it again is safe.
 
 <!-- Format for each finding:
 
