@@ -1,13 +1,17 @@
 ---
 name: local-probing-pitfalls
-description: Pitfalls when probing the local service - timeout probes need 75s+, other agents add noise to logs and 503s
+description: Pitfalls when probing the local service - timeouts, log rotation, load that exhausts the pool, testing the commit hook safely
 metadata:
   type: reference
 ---
 
-- Slow-connection probes need at least 75 s before you call a connection "still open": Node only checks timeouts every
-  30 s by default. Test a suggested timeout fix on a throwaway in-process server; the obvious fix for SEC-001 failed.
-- Other agents restart the database and kill connections while audits run. Before blaming a 503 or a database FATAL line
-  on your own probe, compare its timestamp with your probe's.
-- On 2026-12-23 the caller asked for small load tests only (a few hundred requests, under 20 s), so pool exhaustion
-  through /health (SEC-003) was never pushed to failure. Ask for a quiet window or an isolated copy to finish that.
+- Give slow-connection probes at least 75 s before calling a connection "still open". An idle kept-open connection is
+  closed after about 73 s by design; that is not the SEC-001 problem.
+- Test a suggested fix on a throwaway in-process server before writing it down. Obvious fixes have failed before.
+- Logs rotate at 30 MB. Save `docker logs` to the scratchpad before any flood, and read the evidence before the next one.
+- 300 connections do not exhaust the pool through /health (SEC-003); 3,000 for 6 s do. The container's own health check
+  stayed healthy.
+- Other agents may restart the database or cut connections during an audit. Compare timestamps before blaming your probe.
+- Test check-commit.mjs with CLAUDE_PROJECT_DIR set to a scratch folder that has a ledger with an open High finding and no
+  package.json: exit 2 means the command was recognised, and the test suite does not run.
+- Some refusals happen inside Node before Fastify sees them (no Host, Expect, CONNECT), so check the logs, not just the status.

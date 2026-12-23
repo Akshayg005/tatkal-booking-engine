@@ -1,1 +1,1 @@
-- [Local probing pitfalls](reference_local_probing.md) — slow probes need 75s+; other agents cause 503s; SEC-003 load limit untested
+- [Local probing pitfalls](reference_local_probing.md) — timeouts, log rotation, load that fills the pool, safe hook tests
