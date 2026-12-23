@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import net from 'node:net';
 import { test, type TestContext } from 'node:test';
 import type { FastifyInstance } from 'fastify';
+import type { Pool } from 'pg';
 import { buildApp } from '../../src/app.ts';
 import { createPool } from '../../src/db.ts';
 import { NO_FIELDS } from '../../src/route-rules.ts';
@@ -12,12 +13,13 @@ import { portOf, until } from './support.ts';
 
 const schema = { querystring: NO_FIELDS, response: { 200: NO_FIELDS } };
 
-function appWithLog(t: TestContext): { app: FastifyInstance; lines: string[] } {
+function appWithLog(t: TestContext): { app: FastifyInstance; pool: Pool; lines: string[] } {
   const lines: string[] = [];
   const stream = { write: (line: string) => { lines.push(line); } };
-  const app = buildApp({ pool: createPool(DATABASE_URL), logger: { level: 'info', stream } });
+  const pool = createPool(DATABASE_URL);
+  const app = buildApp({ pool, logger: { level: 'info', stream } });
   t.after(() => app.close());
-  return { app, lines };
+  return { app, pool, lines };
 }
 
 /** Sends raw bytes to a listening app, over a connection the test can break. */
@@ -51,19 +53,35 @@ test('the query string is not logged', async (t) => {
 });
 
 test('a database error is logged without the values it is about', async (t) => {
-  const { app, lines } = appWithLog(t);
-  app.get('/fail', { schema }, () => {
-    throw Object.assign(new Error('duplicate key value violates unique constraint "passengers_phone_key"'), {
-      code: '23505', constraint: 'passengers_phone_key', table: 'passengers',
-      detail: 'Key (phone)=(PHONE-VALUE) already exists.', where: 'row PHONE-VALUE',
+  // Real errors, because PostgreSQL repeats values in more places than one would guess.
+  const queries: Record<string, { sql: string; useful: string[] }> = {
+    'in the detail': {
+      sql: `CREATE TEMP TABLE passengers (phone text CONSTRAINT passengers_phone_key PRIMARY KEY);
+        INSERT INTO passengers VALUES ('PHONE-VALUE'), ('PHONE-VALUE')`,
+      useful: ['"code":"23505"', '"constraint":"passengers_phone_key"', '"table":"passengers"'],
+    },
+    'in the message': { sql: "SELECT 'PHONE-VALUE'::integer", useful: ['"code":"22P02"'] },
+    'in a message made to look like a stack': { sql: "SELECT E'x\\n    at PHONE-VALUE'::integer", useful: ['"code":"22P02"'] },
+  };
+  for (const [name, { sql, useful }] of Object.entries(queries)) {
+    const { app, pool, lines } = appWithLog(t);
+    app.get('/fail', { schema }, async () => {
+      await pool.query(sql);
+      return {};
     });
-  });
-  await app.inject({ method: 'GET', url: '/fail' });
-  const log = lines.join('');
-  for (const useful of ['23505', 'passengers_phone_key', '"table":"passengers"', '"stack"']) {
-    assert.ok(log.includes(useful), `the log should show ${useful}`);
+    await app.inject({ method: 'GET', url: '/fail' });
+    const log = lines.join('');
+    for (const part of [...useful, 'logs.test.ts']) assert.ok(log.includes(part), `${name}: the log should show ${part}\n${log}`);
+    assert.doesNotMatch(log, /PHONE-VALUE/, name);
   }
-  assert.doesNotMatch(log, /PHONE-VALUE/);
+});
+
+test('a very long error message takes little room in the log', async (t) => {
+  const { app, lines } = appWithLog(t);
+  app.get('/fail', { schema }, () => { throw new Error('x'.repeat(100_000)); });
+  await app.inject({ method: 'GET', url: '/fail' });
+  assert.match(lines.join(''), /"message":"xxx/);
+  assert.ok(lines.join('').length < 8000, `one error wrote ${lines.join('').length} characters`);
 });
 
 test('something thrown that is not an error is logged without its other fields', async (t) => {

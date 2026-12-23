@@ -15,3 +15,8 @@ metadata:
 - Test check-commit.mjs with CLAUDE_PROJECT_DIR set to a scratch folder that has a ledger with an open High finding and no
   package.json: exit 2 means the command was recognised, and the test suite does not run.
 - Some refusals happen inside Node before Fastify sees them (no Host, Expect, CONNECT), so check the logs, not just the status.
+- Pipelined requests (100 per write, 20 connections) reach about 15,000 requests per second and wipe the 30 MB log in
+  under 5 s; one request at a time per connection is far slower and understates a flood.
+- For answer and log bypasses, build one throwaway app per case from src/app.ts: a schema that fails to compile stops the
+  whole app. Use real PostgreSQL errors, because hand-made ones miss values that PostgreSQL puts in the message.
+- Run the tests with `node --test` directly. `npm test` first runs docker compose, which may touch the containers.

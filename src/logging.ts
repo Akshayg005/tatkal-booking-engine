@@ -1,19 +1,35 @@
 import type { FastifyRequest } from 'fastify';
+import { DatabaseError } from 'pg';
 
-const MAX_LOGGED_URL = 200;
+const MAX_URL = 200;
+const MAX_MESSAGE = 500;
+const MAX_STACK = 4000;
 
-/** What a log line may say about a request or an error. Anything not chosen here is left out. */
+/**
+ * What a log line may say about a request or an error. Anything not chosen here is left out, and
+ * everything has a maximum length, or one client could flood the log.
+ */
 export const logSerializers = {
-  // No query string, which may hold a token. The address is cut, or one client could flood the log with long ones.
+  // No query string, because it may hold a token.
   req: (request: FastifyRequest) => ({
     method: request.method,
-    url: request.url.split('?', 1)[0]?.slice(0, MAX_LOGGED_URL),
+    url: request.url.split('?', 1)[0]?.slice(0, MAX_URL),
     remoteAddress: request.ip,
   }),
-  // PostgreSQL puts the values themselves, such as a phone number, in "detail" and "where".
   err: (error: unknown) => {
     if (!(error instanceof Error)) return { type: typeof error, message: 'not an Error', stack: '' };
-    const { code, constraint, table } = error as { code?: unknown; constraint?: unknown; table?: unknown };
-    return { type: error.name, message: error.message, stack: error.stack ?? '', code, constraint, table };
+    const described = { type: error.name, stack: stackWithoutMessage(error) };
+    if (error instanceof DatabaseError) {
+      // PostgreSQL repeats values, such as a phone number, in its message, "detail" and "where".
+      const { code, constraint, table } = error;
+      return { ...described, message: 'PostgreSQL refused the query, see the code', code, constraint, table };
+    }
+    return { ...described, message: error.message.slice(0, MAX_MESSAGE), code: 'code' in error ? error.code : undefined };
   },
 };
+
+/** A stack starts with a copy of the message. This returns only the lines that say where it happened. */
+function stackWithoutMessage({ message, stack = '' }: Error): string {
+  const start = stack.indexOf(message);
+  return start < 0 ? '' : stack.slice(start + message.length).trim().slice(0, MAX_STACK);
+}

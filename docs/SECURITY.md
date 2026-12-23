@@ -12,6 +12,7 @@ First audit: 2026-12-23, end of the Gate 0 build. Severity is for the skeleton a
 from this laptop. Where a finding gets worse once the service is on the internet, the severity line says so.
 
 Second audit: 2026-12-23, after the fixes for the first one. It re-tested SEC-001 to SEC-008 and added SEC-009 to SEC-013.
+Third audit: 2026-12-23, on commit `9e3da0a`. It re-tested SEC-005 and SEC-009 to SEC-012, and added SEC-014 and SEC-015.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -81,22 +82,20 @@ For fixed findings, the location and evidence describe the code as it was before
 
 - **Severity:** Low
 - **Status:** open
-- **Location:** `src/errors.ts` lines 18 to 20, `src/app.ts` lines 15 to 27
+- **Location:** `src/errors.ts` lines 25 to 28, `src/app.ts` lines 16 to 28
 - **Evidence:** `GET /%zz` answered `{"error":"Bad Request","code":"FST_ERR_BAD_URL","message":"'/%zz' is not a valid url
   component","statusCode":400}`, which is Fastify's own format and not ours. A 20 KB header (431) and slow requests (408)
   also skip our error handler. Searching the app's logs for these three errors found nothing. No internal details leak.
 - **Attack:** An attacker probes with broken addresses, huge headers or slow requests. Nobody sees it in the logs, so the
   attack looks like unexplained slowness.
 - **Suggested fix:** Set Fastify's `frameworkErrors` and `clientErrorHandler` so these answers use our format and are logged.
-- **Re-tested:** 2026-12-23, partly fixed, so still open. `GET /%zz` now uses our format and is logged; 431, 408 and unreadable
-  requests are logged too. What remains:
-  - Three kinds of refused request still leave no log line: no `Host` header (400), `Expect: bogus` (417) and `CONNECT`
-    (connection closed).
-  - The new line `unreadable request refused` holds only an error code, not the client's address, so it cannot show who did it.
+- **Re-tested:** 2026-12-23, twice, partly fixed, so still open. Bad addresses, 431, 408 and unreadable requests are now logged, and since
+  the third audit the unreadable ones also show the client's address (but see SEC-015). What remains:
+  - No `Host` header (400), `Expect: bogus` (417) and `CONNECT` (connection closed) still leave no log line. The severity
+    stays Low: Node refuses all three before any of our code or the database is reached, so only the trace is missing.
   - 400, 408 and 431 answers from below Fastify's routes still use Fastify's format. This is cosmetic.
   - Tested on a throwaway server: listeners for `checkExpectation` and `connect` on `app.server`, and
-    `requireHostHeader: false` with our own check in an `onRequest` hook, make all three visible. Adding the `clientError`
-    listener with `prependListener` makes the address available; with `on` it is already gone.
+    `requireHostHeader: false` with our own check in an `onRequest` hook, make all three visible.
 
 ### SEC-006: base images and CI actions are pinned to names that can be moved
 
@@ -152,7 +151,7 @@ For fixed findings, the location and evidence describe the code as it was before
 
 - **Severity:** Low (Medium once deployed)
 - **Status:** open
-- **Location:** `compose.yaml` lines 2 to 4, `src/app.ts` line 16
+- **Location:** `compose.yaml` lines 2 to 4, `src/logging.ts` line 10
 - **Evidence:** Every request logs its full address, however long. 50 connections asking for a 15,000-character address for
   6 s got 6,912 answers of 404, which is about 100 MB of log lines by calculation. Only 30 MB is kept, so roughly 2,000 such requests replace everything.
   Afterwards the oldest line in the log was from the flood itself, and a test request sent minutes earlier was gone.
@@ -160,12 +159,15 @@ For fixed findings, the location and evidence describe the code as it was before
   log lines that would show what happened are deleted by the size limit.
 - **Suggested fix:** Cut the logged address to about 200 characters with a `req` serializer. Once deployed, send logs to
   storage outside the container.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-23, improved but still open. A 15,000-character address is now cut to 200, so one request writes at most
+  about 550 bytes instead of 15,000. Volume alone is still enough: 20 connections that sent short requests in batches got 77,800
+  answers in 5 s, and afterwards the oldest line in the log was from that flood. By calculation, 30 MB is at most 55,000
+  such requests. What remains is to store logs outside the container before deploying, and rate limiting (Gate 4).
 
 ### SEC-010: a client that hangs up is logged as a failure of the server
 
 - **Severity:** Low
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/errors.ts` lines 8 to 13 and 27 to 30
 - **Evidence:** A `POST` that sent one byte of its body and then disconnected wrote
   `"level":50 ... "message":"aborted","code":"ECONNRESET" ... "msg":"request failed"` with a stack trace. Slow bodies closed
@@ -174,12 +176,13 @@ For fixed findings, the location and evidence describe the code as it was before
   failures are then hard to find.
 - **Suggested fix:** When `request.raw.errored === error`, the client's connection broke: log it at info level and send no
   answer. Tested on a throwaway server: this is true for a hang-up, and false for an `ECONNRESET` thrown by our own code.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-23, fixed. Against the running service, a hang-up, a connection reset, a broken chunk and a slow body all wrote
+  `client went away` at info level, with no stack trace. An `ECONNRESET` thrown by our own code is still logged as an error.
 
 ### SEC-011: the route check does not stop undeclared fields in answers
 
 - **Severity:** Low (High if a later route returns passenger data this way)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/route-rules.ts` lines 14 to 16 and 39 to 42
 - **Evidence:** The rule says each route must declare what it answers, but only checks that some response is declared. In a
   throwaway app, a handler returned `{name, aadhaar}`. The `aadhaar` field reached the client when the route declared 200 but
@@ -190,13 +193,15 @@ For fixed findings, the location and evidence describe the code as it was before
   that were never meant to leave the server.
 - **Suggested fix:** Apply `isStrictObject` to every response schema (`/health` then needs `additionalProperties: false`), refuse `patternProperties` and custom compilers, and
   fail with a 500 when a route answers with a status it did not declare.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-23, fixed for every case above: an undeclared status gives a 500, and loose schemas, `patternProperties` and a
+  route's own compilers stop the server from starting. `anyOf`, `oneOf`, `allOf`, `if` and `$ref` next to a strict schema did
+  not get the extra field out either. Answers that skip the schema are a separate gap, see SEC-014.
 
 ### SEC-012: logs will hold personal data once there is any
 
 - **Severity:** Low (Medium once real users exist)
 - **Status:** open
-- **Location:** `src/errors.ts` line 12, `src/app.ts` line 16
+- **Location:** `src/logging.ts` lines 10 and 17
 - **Evidence:** Database errors are logged with all their fields. A test error shaped like PostgreSQL's duplicate-key error
   wrote `"detail":"Key (phone)=(0000000000) already exists."` to the log. Query strings are logged in full as well:
   `GET /%zz?token=SECRETQ` appears with its token. Clients never see either; the 500 answer stays generic.
@@ -204,7 +209,15 @@ For fixed findings, the location and evidence describe the code as it was before
   usually have weaker protection and live longer than the database.
 - **Suggested fix:** Log only chosen fields of database errors (`code`, `constraint`, `table`), and leave the query string
   out of the logged address. The serializer from SEC-009 can do both.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-23, partly fixed, so still open. The query string, `detail` and `where` are gone from the log. What remains:
+  - PostgreSQL also puts values in the message, which is logged twice (message and stack). With the real database, text sent
+    to an integer column logged `invalid input syntax for type integer: "PHONE-VALUE"`; dates and UUIDs do the same.
+  - That message is not cut: a 100 KB value wrote 200 KB of log, which would also make SEC-009 much cheaper. No route passes
+    client text to such a query today.
+  - Values in the path are logged, such as `/passengers/PHONE-VALUE`, and so is anything after `#` in a raw request. Keep
+    personal data and tokens out of paths.
+  - Suggested: for a `DatabaseError` from `pg`, log `code`, `constraint`, `table` and only the `at ...` lines of the stack
+    (checked: they do not hold the value). Cut every other message to a fixed length.
 
 ### SEC-013: a request still running 5 seconds into a shutdown loses its answer, but its work goes on
 
@@ -218,6 +231,40 @@ For fixed findings, the location and evidence describe the code as it was before
   pay twice or hold two berths.
 - **Suggested fix:** Keep every route's total time under 5 s. When bookings arrive, make repeating a request safe with an
   idempotency key, and do each change in one transaction.
+- **Re-tested:** not yet
+
+### SEC-014: an answer sent as text skips the check for undeclared fields
+
+- **Severity:** Low (High if a later route returns passenger data this way)
+- **Status:** open
+- **Location:** `src/route-rules.ts` lines 14 and 49 to 58
+- **Evidence:** In throwaway apps, a route with a strict 200 schema sent the undeclared `aadhaar` field to the client when its
+  handler returned `JSON.stringify(row)`, a buffer, a stream or a web `Response`. The same happened with a string under
+  an undeclared 409, with `reply.serializer()`, with an `onRequest` or `onSend` hook that supplied the text, and with a
+  plugin's `setSerializerCompiler` or `setReplySerializer`. A route's own `errorHandler` or `schemaErrorFormatter`, or a
+  plugin's `setErrorHandler`, can also show an internal error message. A plugin's `setValidatorCompiler` lets undeclared
+  input in, and `logLevel: 'silent'` hides a failure completely. A comment in the code warns about text and buffers, but
+  nothing enforces it. No route does any of this today.
+- **Attack:** A later route returns a row that is already JSON text, for example built by PostgreSQL's `json_agg` or read from
+  a cache. Any client can then read columns that were never meant to leave the server.
+- **Suggested fix:** Mark a reply in a `preSerialization` hook, and fail in an `onSend` hook when a non-empty answer has no
+  mark. Tested in a throwaway app: strings and buffers then gave a 500, while objects, empty answers, redirects, 404s
+  and `/health` still worked. It does not catch `reply.serializer()`. Also add `errorHandler`, `schemaErrorFormatter` and
+  `logLevel` to `FORBIDDEN_OPTIONS`, and forbid the `set...` methods and `reply.serializer` with a lint rule.
+- **Re-tested:** not yet
+
+### SEC-015: every client has the same address in the log
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `src/logging.ts` line 11, `src/errors.ts` line 28
+- **Evidence:** All requests from outside the container, readable or not, are logged with `"remoteAddress":"172.18.0.1"`,
+  which is Docker's own network gateway. A load balancer in front of the service would have the same effect. A forged
+  `X-Forwarded-For: 6.6.6.6` was correctly ignored.
+- **Attack:** An attacker probes or floods the service, and the log cannot tell them from anyone else. A rate limit per address
+  would treat all users as one, so the attacker could lock everybody out.
+- **Suggested fix:** When the deployment is chosen, set Fastify's `trustProxy` to exactly the proxy in front of it, never to
+  `true`, because then anyone can forge an address. Settle this before per-address rate limits in Gate 4.
 - **Re-tested:** not yet
 
 <!-- Format for each finding:
