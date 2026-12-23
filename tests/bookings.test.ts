@@ -71,7 +71,7 @@ test('cancelling frees the berth, and cancelling twice changes nothing', async (
   assert.equal((await app.inject({ method: 'GET', url: `/bookings/${next.id}` })).json<Booking>().status, 'confirmed');
 });
 
-test('the same train on another day is another set of berths', async (t) => {
+test('a day on which the train does not run is refused', async (t) => {
   const { post } = await setUp(t, 1);
   const response = await post('A', 'D', { date: '2030-06-16' });
   assert.equal(response.statusCode, 404);
@@ -116,9 +116,10 @@ test('an unknown booking is a 404, and an id that is not an id is a 400', async 
   }
 });
 
-test('I1: when another sale of the same berth finishes first, the slower buyer is asked to try again', async (t) => {
+/** Books a berth while another sale of it is unfinished, and then ends that other sale. */
+async function bookBehindAnother(t: TestContext, end: 'COMMIT' | 'ROLLBACK') {
   const { train, post } = await setUp(t, 1);
-  await asOwner(async (other) => {
+  return asOwner(async (other) => {
     const { rows } = await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await other.query('BEGIN');
     await other.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name)
@@ -127,15 +128,25 @@ test('I1: when another sale of the same berth finishes first, the slower buyer i
     // Our server cannot see the unfinished sale, so it picks the same berth, and PostgreSQL makes it wait.
     const slower = post('B', 'C');
     await asOwner(async (watcher) => {
+      const deadline = Date.now() + 1500; // Without it, a missing constraint would leave this test waiting forever.
       for (let waiting = 0; waiting === 0; await sleep(10)) {
+        assert.ok(Date.now() < deadline, 'nobody waited for the unfinished sale');
         const found = await watcher.query('SELECT FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))', [rows[0]?.pid]);
         waiting = found.rowCount ?? 0;
       }
     });
-    await other.query('COMMIT');
-
-    const response = await slower;
-    assert.equal(response.statusCode, 409, response.body);
-    assert.equal(response.json<{ error: string }>().error, 'just_sold');
+    await other.query(end);
+    return slower;
   });
+}
+
+test('I1: when another sale of the same berth finishes first, the slower buyer is asked to try again', async (t) => {
+  const response = await bookBehindAnother(t, 'COMMIT');
+  assert.equal(response.statusCode, 409, response.body);
+  assert.equal(response.json<{ error: string }>().error, 'just_sold');
+});
+
+test('when the other sale of the same berth is undone, the slower buyer gets the berth', async (t) => {
+  const response = await bookBehindAnother(t, 'ROLLBACK');
+  assert.equal(response.statusCode, 201, response.body);
 });

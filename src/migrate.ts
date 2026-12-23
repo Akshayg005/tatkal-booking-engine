@@ -14,36 +14,58 @@ interface Migration {
 
 /**
  * Brings the tables up to date, and sets the password of the limited user that the server logs in as.
- * Everything happens in one transaction: either all new files are applied, or nothing changes.
- * Returns the names of the files it applied.
+ * Either all new files are applied, or none of them. Returns the names of the files it applied.
  */
 export async function migrate(ownerUrl: string, appPassword: string, folder = FOLDER): Promise<string[]> {
   const migrations = await readMigrations(folder);
-  const client = new Client({ connectionString: ownerUrl });
+  // Users belong to the whole PostgreSQL server, not to one database. Locks do not, so runners for different
+  // databases take this one in a database that they all share.
+  const shared = new URL(ownerUrl);
+  shared.pathname = '/postgres';
+  await underLock(shared.href, (client) => setAppPassword(client, appPassword));
+  return underLock(ownerUrl, (client) => applyNewFiles(client, migrations));
+}
+
+/** Does the work in one transaction, while other runners on the same database wait for their turn. */
+async function underLock<T>(databaseUrl: string, work: (client: Client) => Promise<T>): Promise<T> {
+  const client = new Client({ connectionString: databaseUrl });
   await client.connect();
   try {
     await client.query('BEGIN');
-    await client.query('SELECT pg_advisory_xact_lock($1)', [LOCK]); // A second runner waits here.
-    await setAppPassword(client, appPassword);
-    await client.query(`CREATE TABLE IF NOT EXISTS migrations (
-      name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
-    const applied = await client.query<Migration>('SELECT name, checksum FROM migrations ORDER BY name');
-    applied.rows.forEach((old, i) => {
-      if (migrations[i]?.name !== old.name || migrations[i].checksum !== old.checksum) {
-        throw new Error(`migration ${old.name} was already applied, so it must not be edited, removed or preceded by a new one`);
-      }
-    });
-
-    const fresh = migrations.slice(applied.rows.length);
-    for (const { name, checksum, sql } of fresh) {
-      await client.query(sql);
-      await client.query('INSERT INTO migrations (name, checksum) VALUES ($1, $2)', [name, checksum]);
-    }
+    await client.query('SELECT pg_advisory_xact_lock($1)', [LOCK]);
+    const result = await work(client);
     await client.query('COMMIT');
-    return fresh.map(({ name }) => name);
+    return result;
   } finally {
     await client.end(); // Without a COMMIT, PostgreSQL undoes everything.
   }
+}
+
+async function applyNewFiles(client: Client, migrations: Migration[]): Promise<string[]> {
+  await client.query(`CREATE TABLE IF NOT EXISTS migrations (
+    name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+  // COLLATE "C" sorts the way JavaScript does. Other orders treat "-" differently.
+  const applied = await client.query<Migration>('SELECT name, checksum FROM migrations ORDER BY name COLLATE "C"');
+  applied.rows.forEach((old, i) => {
+    if (migrations[i]?.name !== old.name || migrations[i].checksum !== old.checksum) {
+      throw new Error(`migration ${old.name} was already applied, so it must not be edited, removed or preceded by a new one`);
+    }
+  });
+
+  // Inside a function, PostgreSQL refuses COMMIT. A file with a COMMIT of its own would otherwise end our
+  // transaction, and a later mistake could leave the tables half changed.
+  await client.query(`CREATE FUNCTION pg_temp.run(file text) RETURNS void
+    LANGUAGE plpgsql AS $$ BEGIN EXECUTE file; END $$`);
+  const fresh = migrations.slice(applied.rows.length);
+  for (const { name, checksum, sql } of fresh) {
+    try {
+      await client.query('SELECT pg_temp.run($1)', [sql]);
+    } catch (error) {
+      throw new Error(`migration ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+    await client.query('INSERT INTO migrations (name, checksum) VALUES ($1, $2)', [name, checksum]);
+  }
+  return fresh.map(({ name }) => name);
 }
 
 async function readMigrations(folder: string): Promise<Migration[]> {
@@ -54,7 +76,6 @@ async function readMigrations(folder: string): Promise<Migration[]> {
   }));
 }
 
-/** Users belong to the whole PostgreSQL server, not to one database, so this one may exist already. */
 async function setAppPassword(client: Client, password: string): Promise<void> {
   const found = await client.query("SELECT FROM pg_roles WHERE rolname = 'booking_app'");
   if (found.rowCount === 0) await client.query('CREATE ROLE booking_app');

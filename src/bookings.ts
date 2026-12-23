@@ -1,4 +1,4 @@
-import { DatabaseError, type Pool } from 'pg';
+import type { Pool } from 'pg';
 
 export interface NewBooking {
   train: string;
@@ -39,27 +39,29 @@ const DESCRIBE_BOOKING = `
 export async function book(pool: Pool, wanted: NewBooking): Promise<Booking | BookingRefusal> {
   const journey = await findJourney(pool, wanted);
   if (typeof journey === 'string') return journey;
-  try {
-    const { rows } = await pool.query<Booking>(`
-      WITH booking AS (
-        INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name)
-        SELECT b.train_number, $1, b.id, $4, $5, $6
-        FROM berths b
-        WHERE b.train_number = $2 AND b.class = $3 AND NOT EXISTS (
-          SELECT FROM bookings k
-          WHERE k.run_id = $1 AND k.berth_id = b.id AND k.segments && int4range($4, $5) AND k.cancelled_at IS NULL
-        )
-        ORDER BY b.id
-        LIMIT 1
-        RETURNING *
-      ) ${DESCRIBE_BOOKING}`,
-    [journey.runId, wanted.train, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName]);
-    return rows[0] ?? 'sold_out';
-  } catch (error) {
-    // Someone else booked this berth between our look and our insert. The database has the last word (I1).
-    if (isDoubleSale(error)) return 'just_sold';
-    throw error;
-  }
+  const { rows } = await pool.query<Booking | { id: null }>(`
+    WITH free AS (
+      SELECT b.id
+      FROM berths b
+      WHERE b.train_number = $2 AND b.class = $3 AND NOT EXISTS (
+        SELECT FROM bookings k
+        WHERE k.run_id = $1 AND k.berth_id = b.id AND k.segments && int4range($4, $5) AND k.cancelled_at IS NULL
+      )
+      ORDER BY b.coach, b.number
+      LIMIT 1
+    ), booking AS (
+      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name)
+      SELECT $2, $1, free.id, $4, $5, $6 FROM free
+      -- Another buyer may be taking the same berth right now. PostgreSQL waits for that sale to finish, and leaves
+      -- ours out if the other one was saved: the database has the last word (I1).
+      ON CONFLICT ON CONSTRAINT no_berth_sold_twice DO NOTHING
+      RETURNING *
+    )
+    SELECT described.* FROM free LEFT JOIN (${DESCRIBE_BOOKING}) described ON true`,
+  [journey.runId, wanted.train, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName]);
+  const [found] = rows;
+  if (!found) return 'sold_out';
+  return found.id === null ? 'just_sold' : found; // A free berth without a booking: someone was faster.
 }
 
 export async function findBooking(pool: Pool, id: string): Promise<Booking | undefined> {
@@ -95,8 +97,4 @@ async function findJourney(pool: Pool, { train, date, from, to }: NewBooking): P
   const { runId, fromStop, toStop } = rows[0];
   if (fromStop === null || toStop === null || fromStop >= toStop) return 'no_such_journey';
   return { runId, fromStop, toStop };
-}
-
-function isDoubleSale(error: unknown): boolean {
-  return error instanceof DatabaseError && error.constraint === 'no_berth_sold_twice';
 }

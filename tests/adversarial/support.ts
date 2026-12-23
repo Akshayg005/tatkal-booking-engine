@@ -79,8 +79,8 @@ export function portOf(server: net.Server): number {
   return address.port;
 }
 
-/** Waits for a condition, and fails loudly instead of hanging. */
-export async function until(what: string, condition: () => boolean, ms = 5000): Promise<void> {
+/** Waits for a condition, and fails loudly instead of hanging. A laptop on battery can take 5 seconds to start the server. */
+export async function until(what: string, condition: () => boolean, ms = 15_000): Promise<void> {
   const deadline = Date.now() + ms;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error(`gave up waiting: ${what}`);

@@ -1,10 +1,12 @@
 import { Client } from 'pg';
-import { OWNER_DATABASE_URL } from './helpers.ts';
+import { withDatabase } from './helpers.ts';
 
 export const DATE = '2030-06-15';
 
 /** Adds a train of its own for one test, with sleeper berths S1-1, S1-2 and so on. Returns its number. */
-export async function addTrain({ stations, berths }: { stations: string[]; berths: number }): Promise<string> {
+export async function addTrain(
+  { stations, berths }: { stations: string[]; berths: number }, database = 'booking_test',
+): Promise<string> {
   return asOwner(async (owner) => {
     const { rows } = await owner.query<{ number: string }>("SELECT lpad(nextval('test_trains')::text, 5, '0') AS number");
     const number = rows[0]?.number ?? '';
@@ -15,11 +17,11 @@ export async function addTrain({ stations, berths }: { stations: string[]; berth
     await owner.query(`INSERT INTO berths (train_number, class, coach, number)
       SELECT $1, 'SL', 'S1', n FROM generate_series(1, $2::integer) AS n`, [number, berths]);
     return number;
-  });
+  }, database);
 }
 
-export async function asOwner<T>(work: (owner: Client) => Promise<T>): Promise<T> {
-  const owner = new Client({ connectionString: OWNER_DATABASE_URL });
+export async function asOwner<T>(work: (owner: Client) => Promise<T>, database = 'booking_test'): Promise<T> {
+  const owner = new Client({ connectionString: withDatabase(database) });
   await owner.connect();
   try {
     return await work(owner);

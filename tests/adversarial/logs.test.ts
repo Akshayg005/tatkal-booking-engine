@@ -52,6 +52,26 @@ test('the query string is not logged', async (t) => {
   assert.doesNotMatch(lines.join(''), /SECRETQ/);
 });
 
+test('a booking id is not logged, because it is enough to cancel the booking', async (t) => {
+  const { app, lines } = appWithLog(t);
+  const id = '019b4d5e-0000-7000-8000-000000000000';
+  await app.inject({ method: 'GET', url: `/bookings/${id}` });
+  await app.inject({ method: 'POST', url: `/bookings/${id}/cancel` });
+  assert.match(lines.join(''), /"url":"\/bookings\/:id\/cancel"/);
+  // Addresses that do not exist, such as a cancellation with a spelling mistake.
+  for (const url of [`/${id}`, `/bookings;${id}`, `/bookings/${id}/cancle`, `/bookings%2F${id}`, `/bookings/${id}/%zz`]) await app.inject({ method: 'GET', url });
+  assert.match(lines.join(''), /"url":"\/bookings"/);
+  assert.doesNotMatch(lines.join(''), new RegExp(id));
+});
+
+test('PostgreSQL leaves the text and the details of failed queries out of its own log', async (t) => {
+  const pool = createPool(DATABASE_URL);
+  t.after(() => pool.end());
+  const { rows } = await pool.query(
+    "SELECT current_setting('log_min_error_statement') AS statement, current_setting('log_error_verbosity') AS details");
+  assert.deepEqual(rows, [{ statement: 'panic', details: 'terse' }]);
+});
+
 test('a database error is logged without the values it is about', async (t) => {
   // Real errors, because PostgreSQL repeats values in more places than one would guess.
   const queries: Record<string, { sql: string; useful: string[] }> = {

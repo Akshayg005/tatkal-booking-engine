@@ -2,6 +2,13 @@ import js from '@eslint/js';
 import { defineConfig, globalIgnores } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 
+// These let an answer skip the check in src/route-rules.ts, or change the answers that errors.ts gives.
+const SKIPS_SCHEMAS = [
+  'serializer', 'setSerializerCompiler', 'setReplySerializer', 'setValidatorCompiler', 'setSchemaErrorFormatter', 'setSchemaController',
+].map((property) => ({ property, message: 'It skips the declared schemas. See src/route-rules.ts.' }));
+const ONLY_IN_ERRORS = ['setErrorHandler', 'setNotFoundHandler', 'hijack', 'raw']
+  .map((property) => ({ property, message: 'Only src/errors.ts may do this, so that no answer skips the checks.' }));
+
 export default defineConfig(
   globalIgnores(['node_modules/', 'coverage/']),
   {
@@ -15,10 +22,7 @@ export default defineConfig(
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],
     languageOptions: { parserOptions: { projectService: true } },
     rules: {
-      // These switch off the response check in route-rules.ts for one answer or for every route.
-      'no-restricted-properties': ['error', ...[
-        'serializer', 'setSerializerCompiler', 'setReplySerializer', 'setValidatorCompiler',
-      ].map((property) => ({ property, message: 'It skips the declared schemas. See src/route-rules.ts.' }))],
+      'no-restricted-properties': ['error', ...SKIPS_SCHEMAS, ...ONLY_IN_ERRORS],
       '@typescript-eslint/no-floating-promises': ['error', {
         // Node's test functions return a promise that the test runner itself waits for.
         allowForKnownSafeCalls: [
@@ -26,5 +30,9 @@ export default defineConfig(
         ],
       }],
     },
+  },
+  {
+    files: ['src/errors.ts'],
+    rules: { 'no-restricted-properties': ['error', ...SKIPS_SCHEMAS] },
   },
 );

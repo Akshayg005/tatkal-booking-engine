@@ -7,6 +7,7 @@ docs-scout has checked it against the official documentation.
 |---|---|---|---|---|---|
 | Node.js | 24.24.0 | Runtime, test runner | https://nodejs.org/docs/latest-v24.x/api/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md), [0005](decisions/0005-node-test-runner.md) |
 | PostgreSQL | 18.7 | Database | https://www.postgresql.org/docs/18/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
+| btree_gist | 1.8, part of PostgreSQL 18.7 | Lets the rule for I1 compare numbers and ranges in one index | https://www.postgresql.org/docs/18/btree-gist.html | 2026-12-23 | [0009](decisions/0009-the-database-enforces-no-overlap.md) |
 | Fastify | 5.12.10 | HTTP server | https://fastify.dev/docs/latest/ | 2026-12-23 | [0003](decisions/0003-fastify.md) |
 | pg | 8.23.1 | PostgreSQL driver | https://node-postgres.com/ | 2026-12-23 | [0004](decisions/0004-raw-sql-with-pg.md) |
 | @types/pg | 8.23.1 | Types for pg | https://www.npmjs.com/package/@types/pg | 2026-12-23 | [0004](decisions/0004-raw-sql-with-pg.md) |

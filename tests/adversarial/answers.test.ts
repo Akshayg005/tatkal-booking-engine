@@ -33,6 +33,8 @@ test('a route whose answer could carry undeclared fields cannot be added', (t) =
     'extra fields not forbidden': { 200: { type: 'object', properties: person.properties } },
     'extra fields by pattern': { 200: { ...person, patternProperties: { '.*': { type: 'string' } } } },
     'a loose list': { 200: { type: 'array', items: {} } },
+    'text that is written without escaping': { 200: { ...person, properties: { name: { type: 'string', format: 'unsafe' } } } },
+    'a keyword we have not thought about': { 200: { ...person, anyOf: [{ type: 'object' }] } },
     'a loose second status': { 200: person, 409: {} },
   };
   for (const [name, response] of Object.entries(loose)) {
@@ -78,6 +80,12 @@ test('a route cannot bring its own error answers or hide its failures', (t) => {
   assert.throws(add({ errorHandler: () => ({}) }), /must not use errorHandler/);
   assert.throws(add({ schemaErrorFormatter: () => new Error() }), /must not use schemaErrorFormatter/);
   assert.throws(add({ logLevel: 'silent' }), /must not use logLevel/);
+});
+
+test('HEAD still works, although routes cannot have a hook of their own on the answer', async (t) => {
+  const response = await appForTest(t).inject({ method: 'HEAD', url: '/health' });
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body, '');
 });
 
 test('fields matched by a pattern do not count as declared input', (t) => {

@@ -12,7 +12,9 @@
     "lint": "eslint .",
     "typecheck": "tsc",
     "test": "node --test --test-timeout=30000 \"tests/**/*.test.ts\"",
-    "pretest": "docker compose up --wait --detach db && node tests/prepare-database.ts"
+    "pretest": "docker compose up --wait --detach db && node tests/prepare-database.ts",
+    "test:invariants": "node tests/invariants.test.ts",
+    "pretest:invariants": "npm run pretest"
   },
   "dependencies": {
     "fastify": "5.12.10",

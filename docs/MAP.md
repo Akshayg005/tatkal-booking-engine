@@ -11,7 +11,7 @@ The table under the diagram links each box to its code. Updated at the start of 
 flowchart LR
   client[Client or CI] -->|book, read, cancel,<br/>health| server[HTTP server<br/>Fastify, TypeScript]
   server -->|raw SQL through pg,<br/>as a user with few rights| db[(PostgreSQL 18<br/>in Docker)]
-  setup[Setup step<br/>runs once, before the server] -->|tables and a demo train,<br/>as the owner| db
+  setup[Setup step<br/>before every server start] -->|tables and a demo train,<br/>as the owner| db
 ```
 
 | Box | Code |
@@ -22,7 +22,8 @@ flowchart LR
 | What the log may contain | [logging.ts](../src/logging.ts) |
 | Booking rules and their SQL | [bookings.ts](../src/bookings.ts); the addresses are in [routes/bookings.ts](../src/routes/bookings.ts) |
 | Tables, and the rule that no berth is sold twice | [0001-trains-and-bookings.sql](../migrations/0001-trains-and-bookings.sql) |
-| Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) |
+| The rule that a cancelled booking stays cancelled | [0002-cancelled-stays-cancelled.sql](../migrations/0002-cancelled-stays-cancelled.sql) |
+| Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql) |
 | Connections to the database | [db.ts](../src/db.ts) |
 | PostgreSQL, and how everything starts | [compose.yaml](../compose.yaml), [Dockerfile](../Dockerfile) |
 | CI | [ci.yml](../.github/workflows/ci.yml) |
@@ -45,8 +46,8 @@ A booking holds a run, a berth and a range of segments. Stops are numbered from 
 
 ### Book a berth
 
-Code: [bookings.ts](../src/bookings.ts). Tests: [bookings.test.ts](../tests/bookings.test.ts) and
-[invariants.test.ts](../tests/invariants.test.ts).
+Code: [bookings.ts](../src/bookings.ts). Tests: [bookings.test.ts](../tests/bookings.test.ts),
+[invariants.test.ts](../tests/invariants.test.ts) and [races.test.ts](../tests/adversarial/races.test.ts).
 
 ```mermaid
 sequenceDiagram
@@ -54,15 +55,16 @@ sequenceDiagram
   participant S as Server
   participant D as PostgreSQL
   C->>S: POST /bookings (train, date, class, from, to, name)
-  S->>S: check every field
+  Note over S: a field is wrong: 400 bad_request
   S->>D: find the run and the two stops
   D-->>S: run and stop numbers
-  S->>D: insert a booking for the first free berth
+  Note over S: no such run: 404 no_such_train<br/>wrong stations or direction: 400 no_such_journey
+  S->>D: find the first free berth, and book it
   alt no berth is free for the whole journey
-    D-->>S: no row
+    D-->>S: no berth
     S-->>C: 409 sold_out
-  else someone else has just sold this berth
-    D-->>S: refused by no_berth_sold_twice
+  else another buyer was faster
+    D-->>S: a berth, but no booking (no_berth_sold_twice)
     S-->>C: 409 just_sold
   else
     D-->>S: the booking
@@ -70,7 +72,8 @@ sequenceDiagram
   end
 ```
 
-Cancelling sets `cancelled_at`. The rule ignores cancelled bookings, so the berth is free at once.
+Cancelling sets `cancelled_at`. The rule ignores cancelled bookings, so the berth is free at once. Cancelling again changes
+nothing, and the database never lets a cancelled booking come back.
 
 ### Health check
 

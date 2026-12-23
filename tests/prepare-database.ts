@@ -1,13 +1,17 @@
-// Runs before the tests: gives them a fresh database of their own, next to the one the server uses.
-import { Client } from 'pg';
+// Runs before the tests: gives them fresh databases of their own, next to the one the server uses.
 import { migrate } from '../src/migrate.ts';
+import { APP_PASSWORD, withDatabase } from './helpers.ts';
 import { asOwner } from './trains.ts';
-import { APP_PASSWORD, OWNER_DATABASE_URL, withDatabase } from './helpers.ts';
 
-const client = new Client({ connectionString: withDatabase('postgres') });
-await client.connect();
-await client.query('DROP DATABASE IF EXISTS booking_test WITH (FORCE)');
-await client.query('CREATE DATABASE booking_test');
-await client.end();
-await migrate(OWNER_DATABASE_URL, APP_PASSWORD);
-await asOwner((owner) => owner.query('CREATE SEQUENCE test_trains')); // Gives each test its own train number.
+// races.test.ts locks whole tables, which would hold up tests in other files if they shared a database.
+for (const name of ['booking_test', 'booking_test_races']) {
+  await asOwner(async (owner) => {
+    await owner.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await owner.query(`CREATE DATABASE ${name}`);
+    // Do not wait for the disk. Deleting a database, as the migration tests do, can keep it busy for seconds, and
+    // the server gives up on an answer after 2.5. A crash may then lose the latest changes, so never test crashes here.
+    await owner.query(`ALTER DATABASE ${name} SET synchronous_commit = off`);
+  }, 'postgres');
+  await migrate(withDatabase(name), APP_PASSWORD);
+  await asOwner((owner) => owner.query('CREATE SEQUENCE test_trains'), name); // Gives each test its own train number.
+}

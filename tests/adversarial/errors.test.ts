@@ -1,7 +1,7 @@
 // Claim: no response ever shows an internal error message.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { RouteHandlerMethod, RouteShorthandOptions } from 'fastify';
+import type { FastifyInstance, RouteHandlerMethod } from 'fastify';
 import { NO_FIELDS } from '../../src/route-rules.ts';
 import { appForTest } from '../helpers.ts';
 
@@ -48,22 +48,28 @@ test('no kind of failure inside a handler shows its message', async (t) => {
 
 test('an error from a library that carries a 4xx status does not show its message', async (t) => {
   // For example, a payment client that reports the 401 it received from the payment company.
-  const app = appForTest(t);
-  app.get('/fail', { schema: { querystring: NO_FIELDS, response: { 200: ok } } }, () => { throw secretError({ statusCode: 401 }); });
-  const response = await app.inject({ method: 'GET', url: '/fail' });
-  assert.ok(!response.body.includes(SECRET), `${response.statusCode} ${response.body}`);
+  for (const extra of [{ statusCode: 401 }, { statusCode: 401, code: 'ERR_PAYMENT_REFUSED' }]) {
+    const app = appForTest(t);
+    app.get('/fail', { schema: { querystring: NO_FIELDS, response: { 200: ok } } }, () => { throw secretError(extra); });
+    const response = await app.inject({ method: 'GET', url: '/fail' });
+    assert.equal(response.statusCode, 500, JSON.stringify(extra));
+    assert.deepEqual(response.json(), hidden, JSON.stringify(extra));
+  }
 });
 
-for (const hook of ['preSerialization', 'onSend'] as const) {
+// Set for the whole app, because a route of its own may not use onSend.
+const addFailingHook = {
+  preSerialization: (app: FastifyInstance) => app.addHook('preSerialization', () => Promise.reject(secretError())),
+  onSend: (app: FastifyInstance) => app.addHook('onSend', () => Promise.reject(secretError())),
+};
+for (const [hook, addTo] of Object.entries(addFailingHook)) {
   test(`an error inside a ${hook} hook does not show its message`, async (t) => {
     const app = appForTest(t);
-    const options: RouteShorthandOptions = {
-      schema: { querystring: NO_FIELDS, response: { 200: ok } },
-      [hook]: () => Promise.reject(secretError()),
-    };
-    app.get('/fail', options, () => ({ berth: 1 }));
+    addTo(app);
+    app.get('/fail', { schema: { querystring: NO_FIELDS, response: { 200: ok } } }, () => ({ berth: 1 }));
     const response = await app.inject({ method: 'GET', url: '/fail' });
-    assert.ok(!response.body.includes(SECRET), `${response.statusCode} ${response.body}`);
+    assert.equal(response.statusCode, 500);
+    assert.ok(!response.body.includes(SECRET), response.body);
   });
 }
 

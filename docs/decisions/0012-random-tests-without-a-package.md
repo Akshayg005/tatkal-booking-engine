@@ -17,9 +17,12 @@ Gate 1 must survive thousands of random book-and-cancel sequences. What generate
 
 ## Decision
 
-Our own generator. Every run prints its seed, and the same seed repeats exactly the same sequence. After every sequence,
-the test looks for overlaps with a separate query that does not trust the constraint, and compares the result with a
-simple model kept in memory.
+Our own generator. Every run prints its seed, and the same seed repeats exactly the same sequences. Every answer is compared
+with a simple model kept in memory, and after every sequence a separate query, which does not trust the constraint, looks for
+overlaps.
+
+`npm test` runs 200 sequences of 25 steps. For thousands: `npm run test:invariants -- 5000`. To repeat a run, add its seed:
+`npm run test:invariants -- 5000 1346139683`.
 
 ## Akshay's reasoning
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readConfig } from '../src/config.ts';
+import { readConfig, readSetupConfig } from '../src/config.ts';
 
 const DATABASE_URL = 'postgres://user:secret-password@db/booking';
 
@@ -17,5 +17,26 @@ test('config refuses to start without a database address', () => {
 test('config refuses a port that is not a whole number from 1 to 65535', () => {
   for (const PORT of ['', 'abc', '0', '65536', '30.5', '3000x']) {
     assert.throws(() => readConfig({ DATABASE_URL, PORT }), /PORT/, `PORT "${PORT}"`);
+  }
+});
+
+test('setup needs the owner\'s address and the password of the server\'s user', () => {
+  const good = { OWNER_DATABASE_URL: DATABASE_URL, APP_DATABASE_PASSWORD: 'app' };
+  assert.deepEqual(readSetupConfig(good), { ownerDatabaseUrl: DATABASE_URL, appPassword: 'app', demoData: false });
+  assert.equal(readSetupConfig({ ...good, DEMO_DATA: 'yes' }).demoData, true);
+  // PostgreSQL would take an empty password as "no password".
+  for (const APP_DATABASE_PASSWORD of [undefined, '']) {
+    assert.throws(() => readSetupConfig({ ...good, APP_DATABASE_PASSWORD }), /APP_DATABASE_PASSWORD/);
+  }
+  assert.throws(() => readSetupConfig({ ...good, OWNER_DATABASE_URL: undefined }), /OWNER_DATABASE_URL/);
+});
+
+test('an error about a database address does not show the address, which holds a password', () => {
+  const wrong = 'mysql://user:secret-password@db/booking';
+  for (const read of [
+    () => readConfig({ DATABASE_URL: wrong }),
+    () => readSetupConfig({ OWNER_DATABASE_URL: wrong, APP_DATABASE_PASSWORD: 'app' }),
+  ]) {
+    assert.throws(read, (error: Error) => /DATABASE_URL/.test(error.message) && !error.message.includes('secret-password'));
   }
 });

@@ -22,9 +22,15 @@ Numbered SQL files in `migrations/`, applied in order by our own runner. All new
 completely or not at all, and a lock stops two runners from working at once. A file that has been applied is never edited:
 the runner compares checksums and refuses.
 
+A file cannot contain `COMMIT`, which would end that transaction halfway: the runner makes PostgreSQL refuse it.
+`CREATE INDEX CONCURRENTLY` does not work in a migration either, because it cannot be part of a transaction.
+
 - **Two users.** Migrations run as the owner. The server logs in as `booking_app`, which can only read and write the
   rows it needs, and cannot change tables. This closes SEC-002.
-- **Two databases.** Tests use `booking_test`, so they never touch what the running server shows.
+  Its password is set in a step of its own before the tables, because users belong to the whole PostgreSQL server and not
+  to one database. It may write `cancelled_at`, so a trigger makes sure that a cancelled booking stays cancelled.
+- **Separate test databases.** Tests use `booking_test` and `booking_test_races`, so they never touch what the running
+  server shows.
 - Migrations run as a separate step before the server starts, so the server never knows the owner's password.
 
 ## Akshay's reasoning

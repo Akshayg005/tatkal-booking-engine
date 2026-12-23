@@ -14,10 +14,13 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 
 | Invariant | Named tests |
 |---|---|
-| I1 | In [invariants.test.ts](../tests/invariants.test.ts): "random sequences of bookings and cancellations never sell a berth twice" and "the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "a berth is sold again only for segments that do not overlap" and "when another sale of the same berth finishes first, the slower buyer is asked to try again" |
+| I1, one buyer at a time | In [invariants.test.ts](../tests/invariants.test.ts): "I1: random bookings and cancellations never sell a berth twice" and "I1: the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "I1: a berth is sold again only for segments that do not overlap" |
+| I1, buyers at the same moment | In [bookings.test.ts](../tests/bookings.test.ts): "I1: when another sale of the same berth finishes first, the slower buyer is asked to try again". In [races.test.ts](../tests/adversarial/races.test.ts): "I1: bookings racing with repeated cancellations never sell a berth twice, and every answer is true". Gate 2 adds heavier races |
 | I2, I4, I6 | None yet. Holds, the waitlist and payments arrive in Gate 3 |
 | I3 | None yet. Retried requests arrive in Gate 2, payments in Gate 3 |
 | I5 | None yet. The README has no measured numbers |
+
+`npm test` runs all of them, with 200 random sequences. `npm run test:invariants -- 5000` runs 5,000.
 
 ## Target numbers
 

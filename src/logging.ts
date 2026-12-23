@@ -1,7 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { DatabaseError } from 'pg';
 
-const MAX_URL = 200;
+const MAX_URL = 20; // Cuts a booking id before the part that cannot be guessed.
 const MAX_MESSAGE = 500;
 const MAX_STACK = 4000;
 
@@ -10,10 +10,11 @@ const MAX_STACK = 4000;
  * everything has a maximum length, or one client could flood the log.
  */
 export const logSerializers = {
-  // No query string, because it may hold a token.
+  // A known address is logged as /bookings/:id, because until there is sign-in the id is enough to cancel the booking.
+  // Of any other address only the first part is logged, because the rest may hold an id or a token as well.
   req: (request: FastifyRequest) => ({
     method: request.method,
-    url: request.url.split('?', 1)[0]?.slice(0, MAX_URL),
+    url: request.routeOptions.url ?? /^\/[^/?%]*/.exec(request.url)?.[0].slice(0, MAX_URL),
     remoteAddress: request.ip,
   }),
   err: (error: unknown) => {

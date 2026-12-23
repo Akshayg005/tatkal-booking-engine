@@ -15,6 +15,9 @@ services:
   db:
     # 18.7-trixie. The digest makes sure we always run exactly the image we tested.
     image: postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+    # By default, PostgreSQL logs the whole text of a failed query and the values it was about. That would put the
+    # password from migrate.ts, or a passenger's name, into the log.
+    command: ["postgres", "-c", "log_min_error_statement=panic", "-c", "log_error_verbosity=terse"]
     environment:
       POSTGRES_USER: booking
       # For local use only: the port below can be reached from this machine alone.

@@ -18,8 +18,11 @@ const newBooking = {
     class: { type: 'string', enum: ['SL', '3A', '2A', '1A'] },
     from: station,
     to: station,
-    // Starts with a visible character and has no control characters, such as a line break. Other scripts are welcome.
-    passengerName: { type: 'string', maxLength: 100, pattern: '^[^\\p{Cc}\\s][^\\p{Cc}]*$' },
+    // Starts with a letter, in any script. No line breaks, no broken text (U+FFFD), and nothing invisible (DI) except
+    // the two characters that join letters in Indian scripts (U+200C and U+200D).
+    passengerName: {
+      type: 'string', maxLength: 100, pattern: '^(?!\\p{DI})\\p{L}(?:[^\\p{C}\\p{DI}\\p{Zl}\\p{Zp}\\ufffd]|[\\u200c\\u200d])*$',
+    },
   },
 };
 const booking = {

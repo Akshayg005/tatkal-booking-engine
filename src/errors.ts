@@ -33,8 +33,8 @@ export function addErrorHandling(app: FastifyInstance): void {
  * is our failure, even if it carries a 4xx status, such as a payment provider refusing our key.
  */
 function isBadRequest(error: unknown): error is FastifyError {
-  return error instanceof Error && 'code' in error && typeof error.code === 'string'
-    && (error.code === 'FST_ERR_VALIDATION' || error.code.startsWith('FST_ERR_CTP_'));
+  return error instanceof Error && 'code' in error && typeof error.code === 'string' && error.code.startsWith('FST_ERR_')
+    && 'statusCode' in error && typeof error.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500;
 }
 
 /** Writes the answer directly, because going through a route's hooks or schema again could fail again. */

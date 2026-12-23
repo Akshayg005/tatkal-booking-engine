@@ -9,8 +9,8 @@ simulated, on one laptop that also runs the server and the database.
 
 ## Start it
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/) 25 or later, with Compose 2 or later. Ports 3000 and 5432
-must be free.
+You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, and ports 3000 and 5432 must be free. Tested with
+Docker 29 and Compose 5.8. Docker older than version 25 will not work.
 
 ```sh
 git clone https://github.com/Akshayg005/tatkal-booking-engine.git
@@ -35,14 +35,23 @@ curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
   -d '{"train":"99001","date":"2030-01-01","class":"SL","from":"NDLS","to":"PRYJ","passengerName":"Asha"}'
 ```
 
-The answer holds the coach, the berth and an `id`. Use the id to read or cancel the booking:
+The answer holds the coach, the berth and an `id`. On a fresh start, the berth is S1-1.
+
+Now book the rest of the journey, from PRYJ to DDU, for someone else:
+
+```sh
+curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
+  -d '{"train":"99001","date":"2030-01-01","class":"SL","from":"PRYJ","to":"DDU","passengerName":"Ravi"}'
+```
+
+Ravi gets S1-1 as well, because Asha has got off by then. Two passengers whose journeys overlap can never get the same berth.
+
+Use an id to read or cancel a booking:
 
 ```sh
 curl http://127.0.0.1:3000/bookings/<id>
 curl -X POST http://127.0.0.1:3000/bookings/<id>/cancel
 ```
-
-Book from PRYJ to DDU next, and you get the same berth again: the first passenger has got off by then.
 
 Stop everything with `docker compose down`. Add `--volumes` to delete the bookings as well.
 
@@ -53,7 +62,8 @@ You also need [Node.js](https://nodejs.org/en/download) 24.24 or a later 24.x ve
 | Command | What it does |
 |---|---|
 | `npm ci` | Installs the exact pinned packages |
-| `npm test` | Starts the database if needed, then runs the tests in a separate database, `booking_test`. The database keeps running afterwards |
+| `npm test` | Starts the database if needed, then runs the tests in separate databases. The database keeps running afterwards |
+| `npm run test:invariants -- 5000` | Tries 5,000 random sequences of bookings and cancellations, and looks for a berth sold twice |
 | `npm run lint` | Looks for common mistakes, such as a forgotten `await` |
 | `npm run typecheck` | Checks the types |
 

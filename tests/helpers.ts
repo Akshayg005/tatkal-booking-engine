@@ -5,10 +5,15 @@ import { createPool } from '../src/db.ts';
 
 // The passwords in compose.yaml. Tests share the PostgreSQL server with the running app, but not its database.
 export const APP_PASSWORD = 'local-only-app';
-export const DATABASE_URL = `postgres://booking_app:${APP_PASSWORD}@127.0.0.1:5432/booking_test`;
+export const DATABASE_URL = appDatabase('booking_test');
 export const OWNER_DATABASE_URL = withDatabase('booking_test');
 
-/** The owner's address of a database on the test server. */
+/** The address that the server itself would use for a database on the test server. */
+export function appDatabase(name: string): string {
+  return `postgres://booking_app:${APP_PASSWORD}@127.0.0.1:5432/${name}`;
+}
+
+/** The owner's address of the same database. */
 export function withDatabase(name: string): string {
   return `postgres://booking:local-only@127.0.0.1:5432/${name}`;
 }

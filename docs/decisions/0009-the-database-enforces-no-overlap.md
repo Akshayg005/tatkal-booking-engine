@@ -22,8 +22,17 @@ The database. `bookings` has an exclusion constraint: two active bookings of the
 overlapping ranges, whichever program writes them. Our code still looks for a free berth first, but only to choose one.
 The database has the last word.
 
-The code picks the first free berth, in coach and berth order. If the database refuses because someone else was faster,
-the client gets 409 and can try again. Whether the server retries by itself is a Gate 2 decision.
+The code picks the first free berth, by coach and then berth number. Coaches are sorted as text, so S10 comes before S2.
+
+If another buyer is taking the same berth at that moment, PostgreSQL waits for that sale to finish. If it is saved, our
+insert is left out (`ON CONFLICT DO NOTHING`), and the client gets 409 `just_sold` and can try again. If it is undone,
+ours goes through. Whether the server retries by itself is a Gate 2 decision.
+
+The rule needs PostgreSQL's own `btree_gist` extension, which lets one index compare run and berth numbers as well as ranges.
+
+Tried first: a plain insert, refused with an error. Two buyers of the same berth could then wait for each other until
+PostgreSQL ended one of them, and that client got a 500. No berth was sold twice, but buyers were turned away for no reason.
+Known limit: a transaction that books several berths could still run into this. Today every request books one.
 
 ## Akshay's reasoning
 

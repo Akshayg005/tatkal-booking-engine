@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Client } from 'pg';
+import { book, cancelBooking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
 import { migrate } from '../src/migrate.ts';
 import { APP_PASSWORD, DATABASE_URL, withDatabase } from './helpers.ts';
+import { DATE, addTrain } from './trains.ts';
 
 /** An empty database and an empty migrations folder, both removed after the test. */
 async function setUp(t: TestContext) {
@@ -72,6 +74,25 @@ test('a file that was applied cannot be edited, removed or preceded by a new one
   await run();
   await write('0001-late.sql', 'CREATE TABLE late (n integer)');
   await assert.rejects(run(), /0002-a\.sql was already applied/);
+});
+
+test('an error names the file that caused it', async (t) => {
+  const { write, run } = await setUp(t);
+  await write('0001-a.sql', 'CREATE TABLE a (n integer)');
+  await write('0002-b.sql', 'SELECT 1/0');
+  await assert.rejects(run(), /0002-b\.sql.*division by zero/);
+});
+
+test('a cancelled booking stays cancelled, even if our code asks otherwise', async (t) => {
+  const pool = createPool(DATABASE_URL);
+  t.after(() => pool.end());
+  const train = await addTrain({ stations: ['A', 'B'], berths: 1 });
+  const booking = await book(pool, { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha' });
+  assert.ok(typeof booking === 'object');
+  await cancelBooking(pool, booking.id);
+  for (const value of ['NULL', "now() + interval '1 day'"]) {
+    await assert.rejects(pool.query(`UPDATE bookings SET cancelled_at = ${value} WHERE id = $1`, [booking.id]), /stays cancelled/, value);
+  }
 });
 
 test('the server\'s database user cannot change tables, delete bookings or rewrite them', async (t) => {

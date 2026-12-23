@@ -14,10 +14,19 @@ const ERROR_ANSWER = {
   properties: { error: { type: 'string' }, message: { type: 'string' } },
 };
 
+/**
+ * The only words a schema may use. Some others quietly replace the declared fields, such as "content" and
+ * "patternProperties". Before adding one, check that it cannot let an undeclared field through.
+ */
+const SCHEMA_WORDS = new Set([
+  'type', 'properties', 'required', 'additionalProperties', 'items', 'maxItems',
+  'enum', 'format', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum',
+]);
+
 /** Route options that would switch off a check made for every route. */
 const FORBIDDEN_OPTIONS = [
   'attachValidation', 'validatorCompiler', 'serializerCompiler', 'errorHandler', 'schemaErrorFormatter',
-  'logSerializers', 'logLevel',
+  'onSend', 'logSerializers', 'logLevel',
 ] as const;
 
 /**
@@ -31,7 +40,7 @@ export function requireSchema(route: RouteOptions): void {
   const answers = isObject(route.schema?.response) ? Object.entries(route.schema.response) : [];
   if (answers.length === 0) problems.push('must declare its response');
   for (const [status, schema] of answers) {
-    if (!isStrictField(schema)) problems.push(`must forbid undeclared fields in its ${status} answer`);
+    if (!isStrict(schema)) problems.push(`must forbid undeclared fields in its ${status} answer, and use only SCHEMA_WORDS`);
   }
   const accepts = {
     querystring: true,
@@ -42,12 +51,13 @@ export function requireSchema(route: RouteOptions): void {
     const schema = route.schema?.[part];
     if (schema === undefined) {
       if (accepts[part]) problems.push(`must declare its ${part}`);
-    } else if (!isStrictObject(schema) && !(part === 'body' && isObject(schema) && schema.type === 'null')) {
-      problems.push(`must forbid undeclared fields in its ${part} (additionalProperties: false, at every level)`);
+    } else if (!isStrict(schema) || !(schema.type === 'object' || (part === 'body' && schema.type === 'null'))) {
+      problems.push(`must forbid undeclared fields in its ${part}, and use only SCHEMA_WORDS`);
     }
   }
   for (const option of FORBIDDEN_OPTIONS) {
-    if (route[option]) problems.push(`must not use ${option}`);
+    // Fastify itself adds a HEAD route for every GET route, with an onSend hook that removes the body.
+    if (route[option] && !(option === 'onSend' && route.method === 'HEAD')) problems.push(`must not use ${option}`);
   }
 
   if (problems.length > 0) throw new Error(`${methods.join()} ${route.url} ${problems.join('; ')}`);
@@ -66,6 +76,7 @@ export function declareErrorAnswer(route: RouteOptions): void {
 /**
  * Fastify checks only objects against the declared answer. Text, buffers and streams would go out as they are,
  * so they are refused: the client gets a 500 instead of, say, a whole row that was already JSON text.
+ * An onSend hook added to the app after this one could still replace a checked answer, so do not change answers there.
  */
 export function refuseUncheckedAnswers(app: FastifyInstance): void {
   app.decorateReply('checkedBySchema', false);
@@ -84,14 +95,13 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function isStrictObject(schema: unknown): boolean {
-  return isObject(schema) && schema.type === 'object' && schema.additionalProperties === false
-    && !('patternProperties' in schema) && isObject(schema.properties) && Object.values(schema.properties).every(isStrictField);
-}
-
-function isStrictField(schema: unknown): boolean {
-  if (!isObject(schema)) return false;
-  if (schema.type === 'object') return isStrictObject(schema);
-  if (schema.type === 'array') return isStrictField(schema.items);
+/** True if every object, at every level, names all its fields and has additionalProperties: false. */
+function isStrict(schema: unknown): schema is Record<string, unknown> {
+  if (!isObject(schema) || !Object.keys(schema).every((word) => SCHEMA_WORDS.has(word))) return false;
+  if (schema.format === 'unsafe') return false; // Fastify writes such text into the answer as it is.
+  if (schema.type === 'object') {
+    return schema.additionalProperties === false && isObject(schema.properties) && Object.values(schema.properties).every(isStrict);
+  }
+  if (schema.type === 'array') return isStrict(schema.items);
   return typeof schema.type === 'string';
 }
