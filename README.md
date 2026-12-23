@@ -8,7 +8,7 @@ No performance has been measured yet.
 
 ## Start it
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose. Ports 3000 and 5432 must be free.
+You need [Docker](https://docs.docker.com/get-started/get-docker/) 25 or later, with Compose. Ports 3000 and 5432 must be free.
 
 ```sh
 docker compose up --build --wait --detach

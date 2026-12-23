@@ -10,7 +10,7 @@ docs-scout has checked it against the official documentation.
 | Fastify | 5.12.10 | HTTP server | https://fastify.dev/docs/latest/ | 2026-12-23 | [0003](decisions/0003-fastify.md) |
 | pg | 8.23.1 | PostgreSQL driver | https://node-postgres.com/ | 2026-12-23 | [0004](decisions/0004-raw-sql-with-pg.md) |
 | @types/pg | 8.23.1 | Types for pg | https://www.npmjs.com/package/@types/pg | 2026-12-23 | [0004](decisions/0004-raw-sql-with-pg.md) |
-| TypeScript | 6.0.3 | Typecheck | https://www.typescriptlang.org/docs/ | 2026-12-23 | [0002](decisions/0002-typescript.md), [0007](decisions/0007-versions-linter-and-failure-targets.md) |
+| TypeScript | 6.0.3 | Typecheck | https://www.typescriptlang.org/docs/handbook/release-notes/typescript-6-0.html | 2026-12-23 | [0002](decisions/0002-typescript.md), [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | ESLint | 10.17.0 | Lint | https://eslint.org/docs/latest/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | typescript-eslint | 8.77.0 | Lint rules for TypeScript | https://typescript-eslint.io/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | @eslint/js | 10.0.1 | ESLint's basic rules | https://eslint.org/docs/latest/use/configure/configuration-files | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
@@ -19,3 +19,5 @@ docs-scout has checked it against the official documentation.
 | postgres (Docker image) | 18.7-trixie | Runs the database | https://hub.docker.com/_/postgres | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | actions/checkout | v7 | CI: gets the code | https://github.com/actions/checkout | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | actions/setup-node | v7 | CI: installs Node.js | https://github.com/actions/setup-node | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
+| ubuntu-26.04 | runner label | CI: the machine it runs on | https://github.com/actions/runner-images | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
+| Docker Engine | 25 or later | Local start; `start_interval` needs 25 | https://docs.docker.com/reference/dockerfile/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |

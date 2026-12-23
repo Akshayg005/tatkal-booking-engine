@@ -1,7 +1,7 @@
 # Map
 
 Living map of the system: one component diagram, and one sequence diagram per flow.
-Every box links to the code it stands for. Updated at the start of every gate.
+The table under the diagram links each box to its code. Updated at the start of every gate.
 
 **Gate 0:** a server that can answer whether it is healthy. It cannot book anything yet.
 
@@ -15,9 +15,12 @@ flowchart LR
 
 | Box | Code |
 |---|---|
-| HTTP server | [server.ts](../src/server.ts) starts and stops it; [app.ts](../src/app.ts) checks requests and handles errors |
+| HTTP server | [server.ts](../src/server.ts) starts and stops it, with settings from [config.ts](../src/config.ts); [app.ts](../src/app.ts) assembles it |
+| What a request may contain | [route-rules.ts](../src/route-rules.ts) |
+| Error answers | [errors.ts](../src/errors.ts) |
 | Raw SQL through pg | [db.ts](../src/db.ts) |
-| PostgreSQL | [compose.yaml](../compose.yaml) |
+| PostgreSQL, and how everything starts | [compose.yaml](../compose.yaml), [Dockerfile](../Dockerfile) |
+| CI | [ci.yml](../.github/workflows/ci.yml) |
 
 ## Flows
 

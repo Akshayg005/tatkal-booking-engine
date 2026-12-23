@@ -5,7 +5,7 @@ All load is simulated.
 
 ## Hardware
 
-Recorded at Gate 0.
+One laptop, described in [SPEC.md](SPEC.md#hardware-and-load).
 
 ## Results
 
