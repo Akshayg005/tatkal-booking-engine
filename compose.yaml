@@ -1,0 +1,18 @@
+services:
+  db:
+    image: postgres:18.7-trixie
+    environment:
+      POSTGRES_USER: booking
+      # For local use only: the port below can be reached from this machine alone.
+      POSTGRES_PASSWORD: local-only
+      POSTGRES_DB: booking
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "booking", "-d", "booking"]
+      interval: 2s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+volumes:
+  pgdata:

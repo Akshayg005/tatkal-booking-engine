@@ -10,7 +10,7 @@
 
 ## Next
 
-- Build in steps: server, one-command start, CI. Tooling is done.
+- Build in steps: one-command start, CI. Tooling and server are done.
 - Demos, attack, exit checks.
 
 ## Ideas parked for later gates
