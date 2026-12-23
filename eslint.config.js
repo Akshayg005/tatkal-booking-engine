@@ -32,6 +32,16 @@ export default defineConfig(
     },
   },
   {
+    files: ['src/**/*.ts'],
+    ignores: ['src/app.ts', 'src/route-rules.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', {
+        selector: "CallExpression[callee.property.name='addHook'][arguments.0.value='onSend']",
+        message: 'This hook could replace an answer after its check. See src/route-rules.ts.',
+      }],
+    },
+  },
+  {
     files: ['src/errors.ts'],
     rules: { 'no-restricted-properties': ['error', ...SKIPS_SCHEMAS] },
   },

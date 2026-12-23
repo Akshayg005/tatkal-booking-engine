@@ -28,6 +28,8 @@
 - **Gate 2, lost answers (SEC-013):** a berth can be sold without its buyer learning the id, because the client hung up or because
   saving took longer than our 2.5-second limit. PostgreSQL's own 2-second limit does not cover the save. The buyer tries
   again and gets a second berth.
+- **Gate 2, request headers:** routes check the address, the query string and the body, but not headers. Settle this before retries use
+  a header, such as an idempotency key.
 - **Gate 2, deadlocks:** a transaction that books several berths could still run into one (0009). PostgreSQL's report on who waited
   for whom is hidden by our log settings (`log_error_verbosity` in compose.yaml), so change them while studying it.
 - **Gate 4, finding a berth:** on a nearly full train the search looks at every sold berth first. In the query plan demo, on a train

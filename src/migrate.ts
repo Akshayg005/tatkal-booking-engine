@@ -16,19 +16,24 @@ interface Migration {
  * Brings the tables up to date, and sets the password of the limited user that the server logs in as.
  * Either all new files are applied, or none of them. Returns the names of the files it applied.
  */
-export async function migrate(ownerUrl: string, appPassword: string, folder = FOLDER): Promise<string[]> {
+export async function migrate(
+  ownerUrl: string, appPassword: string, folder = FOLDER, lockTimeout = 30_000,
+): Promise<string[]> {
   const migrations = await readMigrations(folder);
   // Users belong to the whole PostgreSQL server, not to one database. Locks do not, so runners for different
   // databases take this one in a database that they all share.
   const shared = new URL(ownerUrl);
   shared.pathname = '/postgres';
-  await underLock(shared.href, (client) => setAppPassword(client, appPassword));
-  return underLock(ownerUrl, (client) => applyNewFiles(client, migrations));
+  await underLock(shared.href, lockTimeout, (client) => setAppPassword(client, appPassword));
+  return underLock(ownerUrl, lockTimeout, (client) => applyNewFiles(client, migrations));
 }
 
-/** Does the work in one transaction, while other runners on the same database wait for their turn. */
-async function underLock<T>(databaseUrl: string, work: (client: Client) => Promise<T>): Promise<T> {
-  const client = new Client({ connectionString: databaseUrl });
+/**
+ * Does the work in one transaction, while other runners on the same database wait for their turn. Without a time
+ * limit, anyone who keeps the lock could stop every new version from starting, and nothing would say why.
+ */
+async function underLock<T>(databaseUrl: string, lockTimeout: number, work: (client: Client) => Promise<T>): Promise<T> {
+  const client = new Client({ connectionString: databaseUrl, lock_timeout: lockTimeout });
   await client.connect();
   try {
     await client.query('BEGIN');
@@ -60,6 +65,8 @@ async function applyNewFiles(client: Client, migrations: Migration[]): Promise<s
   for (const { name, checksum, sql } of fresh) {
     try {
       await client.query('SELECT pg_temp.run($1)', [sql]);
+      // So that a SET in one file does not change what the next file does. RESET ALL leaves out SET ROLE.
+      await client.query('RESET ALL; RESET SESSION AUTHORIZATION; RESET ROLE');
     } catch (error) {
       throw new Error(`migration ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }

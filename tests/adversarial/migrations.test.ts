@@ -1,10 +1,13 @@
 // Claim: new migration files apply completely or not at all, and one runner works at a time (0011).
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
 import { migrate } from '../../src/migrate.ts';
 import { APP_PASSWORD, withDatabase } from '../helpers.ts';
@@ -30,7 +33,7 @@ async function setUp(t: TestContext, files: Record<string, string>, databases = 
     await client.end();
     return rows.map((row) => row.name);
   };
-  return { admin, names, tables, run: (database = 0) => migrate(withDatabase(names[database] ?? ''), APP_PASSWORD, folder) };
+  return { admin, names, tables, run: (database = 0, lockTimeout?: number) => migrate(withDatabase(names[database] ?? ''), APP_PASSWORD, folder, lockTimeout) };
 }
 
 test('a file with its own COMMIT cannot leave the tables half changed', async (t) => {
@@ -70,4 +73,42 @@ test('losing the connection in the middle of a file changes nothing, and the nex
   await failed;
   assert.deepEqual(await tables(), []);
   assert.deepEqual(await run(), ['0001-a.sql']);
+});
+
+test('the settings of one file do not change where the next file puts its tables', async (t) => {
+  // A new database applies both files in one run. One that already had the first file applies only the second.
+  const files = { '0001-a.sql': 'CREATE SCHEMA other; SET search_path = other, public; SET ROLE booking_app', '0002-b.sql': 'CREATE TABLE b (n integer)' };
+  const { run, tables } = await setUp(t, files);
+  await run();
+  assert.deepEqual(await tables(), ['b', 'migrations']);
+});
+
+test('a runner that never gets its turn gives up with an error', async (t) => {
+  const { names, run, tables } = await setUp(t, { '0001-a.sql': 'CREATE TABLE a (n integer)' });
+  const holder = new Client({ connectionString: withDatabase(names[0] ?? '') });
+  await holder.connect();
+  try {
+    await holder.query('SELECT pg_advisory_lock(20261223)'); // The number in migrate.ts. Any database user can take it.
+    await assert.rejects(run(0, 200), /lock timeout/);
+  } finally {
+    await holder.end();
+  }
+  assert.deepEqual(await tables(), []);
+});
+
+test('a setup that fails says why, without showing the row it was about', async (t) => {
+  const { names } = await setUp(t, {});
+  const url = withDatabase(names[0] ?? '');
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  await client.query('CREATE TABLE migrations (name text, checksum text, applied_at timestamptz DEFAULT now(), CHECK (name IS NULL))');
+  await client.end();
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../../src/setup.ts', import.meta.url))], {
+    env: { ...process.env, OWNER_DATABASE_URL: url, APP_DATABASE_PASSWORD: APP_PASSWORD },
+  });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+  assert.deepEqual(await once(child, 'close'), [1, null]);
+  assert.match(output, /23514/); // PostgreSQL's code for a failed CHECK.
+  assert.doesNotMatch(output, /Failing row|0001-trains/);
 });

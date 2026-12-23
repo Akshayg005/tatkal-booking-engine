@@ -3,14 +3,22 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Client } from 'pg';
 import { readSetupConfig } from './config.ts';
+import { logSerializers } from './logging.ts';
 import { migrate } from './migrate.ts';
 
 const { ownerDatabaseUrl, appPassword, demoData } = readSetupConfig(process.env);
 
-const applied = await migrate(ownerDatabaseUrl, appPassword);
-console.log(applied.length > 0 ? `applied ${applied.join(', ')}` : 'the tables are already up to date');
+try {
+  const applied = await migrate(ownerDatabaseUrl, appPassword);
+  console.log(applied.length > 0 ? `applied ${applied.join(', ')}` : 'the tables are already up to date');
+  if (demoData) await addDemoTrain();
+} catch (error) {
+  // Node would print the whole error, and PostgreSQL's errors can hold a passenger's data.
+  console.error('setup failed', logSerializers.err(error));
+  process.exitCode = 1;
+}
 
-if (demoData) {
+async function addDemoTrain(): Promise<void> {
   const client = new Client({ connectionString: ownerDatabaseUrl });
   await client.connect();
   try {
