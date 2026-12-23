@@ -1,3 +1,4 @@
+import type { Socket } from 'node:net';
 import type { FastifyError, FastifyInstance, FastifyReply } from 'fastify';
 
 const INTERNAL_ERROR = JSON.stringify({ error: 'internal_error', message: 'Something went wrong on our side.' });
@@ -9,15 +10,22 @@ export function addErrorHandling(app: FastifyInstance): void {
       request.log.info({ code: error.code, reason: error.message }, 'request rejected');
       return reply.code(error.statusCode ?? 400).send({ error: 'bad_request', message: error.message });
     }
-    request.log.error(error, 'request failed');
+    // The connection broke while we were reading the request, so there is nobody left to answer.
+    if (error instanceof Error && error === request.raw.errored) {
+      request.log.info('client went away');
+      reply.hijack();
+      return;
+    }
+    request.log.error({ err: error }, 'request failed');
     sendInternalError(reply);
   });
   app.setNotFoundHandler((_request, reply) =>
     reply.code(404).send({ error: 'not_found', message: 'There is nothing at this address.' }));
 
   // Requests too broken for Fastify or Node to hand to us. They are refused already, so only log them.
-  app.server.on('clientError', (error: NodeJS.ErrnoException) =>
-    app.log.info({ code: error.code }, 'unreadable request refused'));
+  // First in line, because Fastify's own listener closes the connection and the client's address is lost.
+  app.server.prependListener('clientError', (error: NodeJS.ErrnoException, socket: Socket) =>
+    app.log.info({ code: error.code, remoteAddress: socket.remoteAddress }, 'unreadable request refused'));
 }
 
 /**

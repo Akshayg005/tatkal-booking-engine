@@ -4,6 +4,7 @@ import { NO_FIELDS } from '../route-rules.ts';
 
 const answer = {
   type: 'object',
+  additionalProperties: false,
   required: ['status', 'database'],
   properties: { status: { type: 'string' }, database: { type: 'string' } },
 };
@@ -17,7 +18,7 @@ export function addHealthRoute(app: FastifyInstance, pool: Pool): void {
       await pool.query('SELECT 1');
       return { status: 'ok', database: 'up' };
     } catch (error) {
-      request.log.error(error, 'health check: the database did not answer');
+      request.log.error({ err: error }, 'health check: the database did not answer');
       return reply.code(503).send({ status: 'unavailable', database: 'down' });
     }
   });

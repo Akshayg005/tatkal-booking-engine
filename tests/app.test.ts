@@ -7,7 +7,7 @@ import { DATABASE_URL, appForTest } from './helpers.ts';
 
 const answer = {
   querystring: NO_FIELDS,
-  response: { 200: { type: 'object', properties: { berth: { type: 'integer' } } } },
+  response: { 200: { type: 'object', additionalProperties: false, properties: { berth: { type: 'integer' } } } },
 };
 const holdBody = {
   type: 'object',

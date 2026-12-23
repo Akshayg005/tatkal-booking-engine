@@ -13,7 +13,7 @@ import { NO_FIELDS } from '../../src/route-rules.ts';
 import { DATABASE_URL } from '../helpers.ts';
 import { openWire, portOf, settlesWithin, until } from './support.ts';
 
-const answer = { type: 'object', properties: { n: { type: 'integer' } } };
+const answer = { type: 'object', additionalProperties: false, properties: { n: { type: 'integer' } } };
 
 /** A listening app whose /slow route needs the database after the shutdown has begun. */
 async function slowApp(t: TestContext) {

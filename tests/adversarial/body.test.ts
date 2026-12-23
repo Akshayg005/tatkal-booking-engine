@@ -23,7 +23,7 @@ const body = {
 function strictApp(t: TestContext) {
   const app = appForTest(t);
   const received: unknown[] = [];
-  app.post('/try', { schema: { querystring: NO_FIELDS, body, response: { 200: { type: 'object', properties: {} } } } }, (request) => {
+  app.post('/try', { schema: { querystring: NO_FIELDS, body, response: { 200: NO_FIELDS } } }, (request) => {
     received.push(request.body);
     return {};
   });
@@ -78,7 +78,7 @@ test('a whole number too big to hold exactly is rejected when the route sets a m
   const app = appForTest(t);
   const berth = { type: 'integer', maximum: Number.MAX_SAFE_INTEGER };
   const limited = { type: 'object', additionalProperties: false, properties: { berth } };
-  const schema = { querystring: NO_FIELDS, body: limited, response: { 200: { type: 'object', properties: {} } } };
+  const schema = { querystring: NO_FIELDS, body: limited, response: { 200: NO_FIELDS } };
   app.post('/try', { schema }, () => ({}));
   const send = async (payload: string) => (await app.inject({
     method: 'POST', url: '/try', payload, headers: { 'content-type': 'application/json' },

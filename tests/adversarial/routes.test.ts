@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { NO_FIELDS } from '../../src/route-rules.ts';
 import { appForTest } from '../helpers.ts';
 
-const response = { 200: { type: 'object', properties: { seen: { type: 'string' } } } };
+const response = { 200: { type: 'object', additionalProperties: false, properties: { seen: { type: 'string' } } } };
 const berth = { type: 'integer' };
 const strictBody = { type: 'object', required: ['berth'], additionalProperties: false, properties: { berth } };
 // Declares everything a GET route needs, so each test below breaks one rule only.

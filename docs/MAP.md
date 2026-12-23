@@ -16,8 +16,9 @@ flowchart LR
 | Box | Code |
 |---|---|
 | HTTP server | [server.ts](../src/server.ts) starts and stops it, with settings from [config.ts](../src/config.ts); [app.ts](../src/app.ts) assembles it |
-| What a request may contain | [route-rules.ts](../src/route-rules.ts) |
+| What a request and an answer may contain | [route-rules.ts](../src/route-rules.ts) |
 | Error answers | [errors.ts](../src/errors.ts) |
+| What the log may contain | [logging.ts](../src/logging.ts) |
 | Raw SQL through pg | [db.ts](../src/db.ts) |
 | PostgreSQL, and how everything starts | [compose.yaml](../compose.yaml), [Dockerfile](../Dockerfile) |
 | CI | [ci.yml](../.github/workflows/ci.yml) |

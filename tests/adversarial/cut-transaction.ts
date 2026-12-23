@@ -9,7 +9,7 @@ import { portOf } from './support.ts';
 const pool = createPool(process.env.DATABASE_URL ?? '');
 const app = buildApp({ pool, logger: false });
 
-app.get('/transaction', { schema: { querystring: NO_FIELDS, response: { 200: { type: 'object', properties: {} } } } }, async () => {
+app.get('/transaction', { schema: { querystring: NO_FIELDS, response: { 200: NO_FIELDS } } }, async () => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');

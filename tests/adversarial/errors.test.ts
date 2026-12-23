@@ -7,7 +7,7 @@ import { appForTest } from '../helpers.ts';
 
 const SECRET = 'password=hunter2';
 const hidden = { error: 'internal_error', message: 'Something went wrong on our side.' };
-const ok = { type: 'object', properties: { berth: { type: 'integer' } } };
+const ok = { type: 'object', additionalProperties: false, properties: { berth: { type: 'integer' } } };
 const secretError = (extra: object = {}) => Object.assign(new Error(SECRET), extra);
 
 /* eslint-disable @typescript-eslint/only-throw-error, @typescript-eslint/prefer-promise-reject-errors --
@@ -69,7 +69,7 @@ for (const hook of ['preSerialization', 'onSend'] as const) {
 
 test('a route that declares its own 500 answer still gets a safe error', async (t) => {
   const app = appForTest(t);
-  const own = { type: 'object', required: ['code'], properties: { code: { type: 'string' } } };
+  const own = { required: ['code'], type: 'object', additionalProperties: false, properties: { code: { type: 'string' } } };
   app.get('/fail', { schema: { querystring: NO_FIELDS, response: { 200: ok, 500: own } } }, () => { throw secretError(); });
   const response = await app.inject({ method: 'GET', url: '/fail' });
   assert.doesNotMatch(response.body, /FST_ERR|serialize|hunter2/);

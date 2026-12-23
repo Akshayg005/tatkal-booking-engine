@@ -1,19 +1,20 @@
 import fastify, {
-  type FastifyInstance, type FastifyReply, type FastifyRequest, type FastifyServerOptions,
+  type FastifyInstance, type FastifyLoggerOptions, type FastifyReply, type FastifyRequest,
 } from 'fastify';
 import type { Pool } from 'pg';
 import { addErrorHandling } from './errors.ts';
-import { requireSchema } from './route-rules.ts';
+import { logSerializers } from './logging.ts';
+import { declareErrorAnswer, requireSchema } from './route-rules.ts';
 import { addHealthRoute } from './routes/health.ts';
 
 interface AppOptions {
   pool: Pool; // Must be unused so far. The app closes it when the app closes.
-  logger: FastifyServerOptions['logger'];
+  logger: false | Pick<FastifyLoggerOptions, 'level' | 'stream'>;
 }
 
 export function buildApp({ pool, logger }: AppOptions): FastifyInstance {
   const app = fastify({
-    logger,
+    logger: logger && { ...logger, serializers: logSerializers },
     // Time to receive a whole request, and its headers. Node checks these once per interval.
     requestTimeout: 10_000,
     http: { headersTimeout: 5_000, connectionsCheckingInterval: 1_000 },
@@ -26,6 +27,7 @@ export function buildApp({ pool, logger }: AppOptions): FastifyInstance {
     },
   });
   app.addHook('onRoute', requireSchema);
+  app.addHook('onRoute', declareErrorAnswer);
   addErrorHandling(app);
   surviveLostConnections(app, pool);
   closeCleanly(app, pool);
