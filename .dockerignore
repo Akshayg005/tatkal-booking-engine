@@ -3,4 +3,6 @@
 !package.json
 !package-lock.json
 !.npmrc
+!migrations
+!demo
 !src

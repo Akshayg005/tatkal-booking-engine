@@ -3,6 +3,14 @@ x-logging: &small-logs
   driver: json-file
   options: { max-size: 10m, max-file: "3" }
 
+# Our programs need none of these freedoms, so an attacker inside them would not get them either.
+x-freedoms: &few-freedoms
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 512m
+  pids_limit: 100
+
 services:
   db:
     # 18.7-trixie. The digest makes sure we always run exactly the image we tested.
@@ -22,24 +30,34 @@ services:
       retries: 10
       start_period: 30s
 
+  # Prepares the tables and a demo train, then exits. The server starts only if this succeeded.
+  setup:
+    build: .
+    image: tatkal-booking-engine
+    command: ["node", "src/setup.ts"]
+    environment:
+      OWNER_DATABASE_URL: postgres://booking:local-only@db:5432/booking
+      APP_DATABASE_PASSWORD: local-only-app
+      DEMO_DATA: "yes"
+    depends_on:
+      db: { condition: service_healthy }
+    logging: *small-logs
+    <<: *few-freedoms
+
   app:
     build: .
+    image: tatkal-booking-engine
     init: true # Passes the stop signal on to Node, so shutdown is clean.
     # Our server needs up to 8 seconds. Without this line, Docker was seen to kill it after about 4.
     stop_grace_period: 10s
     environment:
-      DATABASE_URL: postgres://booking:local-only@db:5432/booking
+      DATABASE_URL: postgres://booking_app:local-only-app@db:5432/booking
       HOST: 0.0.0.0
     ports: ["127.0.0.1:3000:3000"]
     depends_on:
-      db: { condition: service_healthy }
+      setup: { condition: service_completed_successfully }
     logging: *small-logs
-    # The server needs none of these freedoms, so an attacker inside it would not get them either.
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    mem_limit: 512m
-    pids_limit: 100
+    <<: *few-freedoms
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 5s

@@ -1,5 +1,6 @@
 // Claim: a field that a route did not declare never reaches the client.
 import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import type { FastifyReply } from 'fastify';
 import { NO_FIELDS } from '../../src/route-rules.ts';
@@ -52,6 +53,31 @@ test('a route cannot bring its own checker, or its own way of writing answers or
   assert.throws(() => appForTest(t).get('/a', { schema, validatorCompiler: () => () => true }, () => row), /must not use validatorCompiler/);
   assert.throws(() => appForTest(t).get('/a', { schema, serializerCompiler: () => () => '' }, () => row), /must not use serializerCompiler/);
   assert.throws(() => appForTest(t).get('/a', { schema, logSerializers: {} }, () => row), /must not use logSerializers/);
+});
+
+test('an answer that no schema can check is our failure, not a leak', async (t) => {
+  const text = JSON.stringify(row);
+  const ways: Record<string, () => unknown> = {
+    text: () => text,
+    'a buffer': () => Buffer.from(text),
+    'a stream': () => Readable.from([text]),
+    'a web response': () => new Response(text),
+  };
+  for (const [name, answer] of Object.entries(ways)) {
+    const app = appForTest(t);
+    app.get('/a', { schema: { querystring: NO_FIELDS, response: { 200: person } } }, answer);
+    const response = await app.inject({ method: 'GET', url: '/a' });
+    assert.equal(response.statusCode, 500, name);
+    assert.doesNotMatch(response.body, /SECRET-ID/, name);
+  }
+});
+
+test('a route cannot bring its own error answers or hide its failures', (t) => {
+  const schema = { querystring: NO_FIELDS, response: { 200: person } };
+  const add = (option: object) => () => appForTest(t).get('/a', { schema, ...option }, () => row);
+  assert.throws(add({ errorHandler: () => ({}) }), /must not use errorHandler/);
+  assert.throws(add({ schemaErrorFormatter: () => new Error() }), /must not use schemaErrorFormatter/);
+  assert.throws(add({ logLevel: 'silent' }), /must not use logLevel/);
 });
 
 test('fields matched by a pattern do not count as declared input', (t) => {

@@ -3,8 +3,15 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { createPool } from '../src/db.ts';
 
-export const DATABASE_URL = process.env.DATABASE_URL
-  ?? 'postgres://booking:local-only@127.0.0.1:5432/booking';
+// The passwords in compose.yaml. Tests share the PostgreSQL server with the running app, but not its database.
+export const APP_PASSWORD = 'local-only-app';
+export const DATABASE_URL = `postgres://booking_app:${APP_PASSWORD}@127.0.0.1:5432/booking_test`;
+export const OWNER_DATABASE_URL = withDatabase('booking_test');
+
+/** The owner's address of a database on the test server. */
+export function withDatabase(name: string): string {
+  return `postgres://booking:local-only@127.0.0.1:5432/${name}`;
+}
 
 // Nothing listens on port 1, so this behaves like a database that is switched off.
 export const DEAD_DATABASE_URL = 'postgres://booking:secret-password@127.0.0.1:1/booking';

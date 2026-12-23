@@ -8,15 +8,15 @@ import type { Pool } from 'pg';
 import { buildApp } from '../../src/app.ts';
 import { createPool } from '../../src/db.ts';
 import { NO_FIELDS } from '../../src/route-rules.ts';
-import { DATABASE_URL } from '../helpers.ts';
+import { DATABASE_URL, OWNER_DATABASE_URL } from '../helpers.ts';
 import { portOf, until } from './support.ts';
 
 const schema = { querystring: NO_FIELDS, response: { 200: NO_FIELDS } };
 
-function appWithLog(t: TestContext): { app: FastifyInstance; pool: Pool; lines: string[] } {
+function appWithLog(t: TestContext, databaseUrl = DATABASE_URL): { app: FastifyInstance; pool: Pool; lines: string[] } {
   const lines: string[] = [];
   const stream = { write: (line: string) => { lines.push(line); } };
-  const pool = createPool(DATABASE_URL);
+  const pool = createPool(databaseUrl);
   const app = buildApp({ pool, logger: { level: 'info', stream } });
   t.after(() => app.close());
   return { app, pool, lines };
@@ -64,7 +64,7 @@ test('a database error is logged without the values it is about', async (t) => {
     'in a message made to look like a stack': { sql: "SELECT E'x\\n    at PHONE-VALUE'::integer", useful: ['"code":"22P02"'] },
   };
   for (const [name, { sql, useful }] of Object.entries(queries)) {
-    const { app, pool, lines } = appWithLog(t);
+    const { app, pool, lines } = appWithLog(t, OWNER_DATABASE_URL); // The server's own user cannot create tables.
     app.get('/fail', { schema }, async () => {
       await pool.query(sql);
       return {};

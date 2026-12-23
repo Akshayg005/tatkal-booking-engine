@@ -1,6 +1,6 @@
 # State
 
-**Gate 0, in progress**
+**Gate 1, in progress.** Gate 0 is built and its checks passed. Akshay's sign-off for Gate 0 is still open.
 
 ## Done
 
@@ -8,20 +8,26 @@
 - Decision records 0001 to 0007, and the spec.
 - Tooling, the server with its health check, the one-command start, the CI workflow and the README.
 - Reports from adversary, reviewer, docs-scout and security-auditor, and fixes for what they found.
-- CI is green on GitHub.
+- CI is green on GitHub, and the reviewer followed the README from a fresh clone without problems.
+- Gate 1: tables and migrations, a database user with few rights, a separate test database, and booking, reading and cancelling.
+- Gate 1 demos: 5,000 random sequences (125,000 steps) without a double sale; the query plan with and without the index;
+  the overlap rule removed in a throwaway copy.
 
 ## Next
 
-- Reviewer follows the README from a fresh clone.
-- Gate 0 sign-off by Akshay. Gate 1 work starts in the meantime, at his request.
+- **Akshay decides:** decision records 0008 to 0012 are provisional picks by Claude, made so that work could continue. Changing
+  one means reworking the code behind it.
+- adversary, reviewer and security-auditor check the Gate 1 code.
+- Gate 0 and Gate 1 sign-off by Akshay.
 
 ## To settle in later gates
 
-- **Gate 1, database users:** the server logs in as a superuser. Use an owner for migrations and a limited user for the app (SEC-002).
-- **Gate 1, test database:** tests share the `booking` database with the running app. Give them their own.
-- **Gate 1, before the first real route:** answers sent as text, a buffer or a stream skip the check for undeclared fields (SEC-014).
-- **Gate 1, id type:** values in an address always arrive as text, and nothing converts them, so an integer path or query
-  value is rejected today. Decide how they are converted. Give every number in a body a maximum, because JSON rounds huge ones.
+- **Gate 2, retries:** when two buyers pick the same berth, one gets 409 `just_sold` even if other berths are free. In a rush,
+  everyone picks the same first berth.
+- **Gate 4, finding a berth:** on a nearly full train the search looks at every sold berth first, 720 in the demo.
+- **Gate 6, sign-in:** anyone who has a booking's id can read and cancel it.
+- **Numbers in requests:** nothing converts text from an address into a number, so ids and dates are text (0010). Give every number
+  in a body a maximum, because JSON rounds huge ones.
 - **Gate 4, health under load:** `/health` shares the pool with bookings, so it reports the database as down when the pool is
   only busy (SEC-003).
 - **Gate 4, client addresses:** every client is logged with Docker's own address, so limits per address need `trustProxy` first (SEC-015).

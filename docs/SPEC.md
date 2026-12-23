@@ -12,7 +12,12 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 - **I6.** A payment that arrives after its hold has expired is always refunded, and never confirms a booking.
   ([0001](decisions/0001-late-payments-are-refunded.md))
 
-From Gate 1 onward, each invariant lists the named tests that check it.
+| Invariant | Named tests |
+|---|---|
+| I1 | In [invariants.test.ts](../tests/invariants.test.ts): "random sequences of bookings and cancellations never sell a berth twice" and "the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "a berth is sold again only for segments that do not overlap" and "when another sale of the same berth finishes first, the slower buyer is asked to try again" |
+| I2, I4, I6 | None yet. Holds, the waitlist and payments arrive in Gate 3 |
+| I3 | None yet. Retried requests arrive in Gate 2, payments in Gate 3 |
+| I5 | None yet. The README has no measured numbers |
 
 ## Target numbers
 
@@ -34,4 +39,4 @@ The load tool, the server and the database share it. All load is simulated, and 
 ## Not decided yet
 
 - How long a hold lasts (Gate 3).
-- How database schema changes are run (Gate 1).
+- Whether a journey that has already started can still be booked or cancelled. Today the service does not check.

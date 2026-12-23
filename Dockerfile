@@ -4,6 +4,8 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json .npmrc ./
 RUN npm ci --omit=dev
+COPY migrations ./migrations
+COPY demo ./demo
 COPY src ./src
 USER node
 CMD ["node", "src/server.ts"]

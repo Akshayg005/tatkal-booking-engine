@@ -15,6 +15,10 @@ export default defineConfig(
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],
     languageOptions: { parserOptions: { projectService: true } },
     rules: {
+      // These switch off the response check in route-rules.ts for one answer or for every route.
+      'no-restricted-properties': ['error', ...[
+        'serializer', 'setSerializerCompiler', 'setReplySerializer', 'setValidatorCompiler',
+      ].map((property) => ({ property, message: 'It skips the declared schemas. See src/route-rules.ts.' }))],
       '@typescript-eslint/no-floating-promises': ['error', {
         // Node's test functions return a promise that the test runner itself waits for.
         allowForKnownSafeCalls: [

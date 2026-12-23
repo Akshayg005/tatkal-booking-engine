@@ -4,7 +4,8 @@ import fastify, {
 import type { Pool } from 'pg';
 import { addErrorHandling } from './errors.ts';
 import { logSerializers } from './logging.ts';
-import { declareErrorAnswer, requireSchema } from './route-rules.ts';
+import { declareErrorAnswer, refuseUncheckedAnswers, requireSchema } from './route-rules.ts';
+import { addBookingRoutes } from './routes/bookings.ts';
 import { addHealthRoute } from './routes/health.ts';
 
 interface AppOptions {
@@ -28,10 +29,12 @@ export function buildApp({ pool, logger }: AppOptions): FastifyInstance {
   });
   app.addHook('onRoute', requireSchema);
   app.addHook('onRoute', declareErrorAnswer);
+  refuseUncheckedAnswers(app);
   addErrorHandling(app);
   surviveLostConnections(app, pool);
   closeCleanly(app, pool);
   addHealthRoute(app, pool);
+  addBookingRoutes(app, pool);
   return app;
 }
 

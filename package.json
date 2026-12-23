@@ -12,7 +12,7 @@
     "lint": "eslint .",
     "typecheck": "tsc",
     "test": "node --test --test-timeout=30000 \"tests/**/*.test.ts\"",
-    "pretest": "docker compose up --wait --detach db"
+    "pretest": "docker compose up --wait --detach db && node tests/prepare-database.ts"
   },
   "dependencies": {
     "fastify": "5.12.10",

@@ -1,0 +1,70 @@
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { Pool } from 'pg';
+import { book, cancelBooking, findBooking, type BookingRefusal, type NewBooking } from '../bookings.ts';
+import { NO_FIELDS } from '../route-rules.ts';
+
+const text = { type: 'string' };
+const train = { type: 'string', pattern: '^[0-9]{5}$' };
+const station = { type: 'string', pattern: '^[A-Z]{1,5}$' };
+
+const newBooking = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['train', 'date', 'class', 'from', 'to', 'passengerName'],
+  properties: {
+    train,
+    // The format alone accepts the year 0000, which PostgreSQL does not have.
+    date: { type: 'string', format: 'date', pattern: '^20' },
+    class: { type: 'string', enum: ['SL', '3A', '2A', '1A'] },
+    from: station,
+    to: station,
+    // Starts with a visible character and has no control characters, such as a line break. Other scripts are welcome.
+    passengerName: { type: 'string', maxLength: 100, pattern: '^[^\\p{Cc}\\s][^\\p{Cc}]*$' },
+  },
+};
+const booking = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'status', 'train', 'date', 'from', 'to', 'class', 'coach', 'berth'],
+  properties: {
+    id: text, status: text, train: text, date: text, from: text, to: text, class: text, coach: text,
+    berth: { type: 'integer' },
+  },
+};
+const bookingId = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id'],
+  // The format alone also accepts "urn:uuid:" in front, which PostgreSQL does not.
+  properties: { id: { type: 'string', format: 'uuid', maxLength: 36 } },
+};
+
+const REFUSALS: Record<BookingRefusal, { status: number; message: string }> = {
+  no_such_train: { status: 404, message: 'This train does not run on this date.' },
+  no_such_journey: { status: 400, message: 'This train does not go from the first station to the second.' },
+  sold_out: { status: 409, message: 'No berth in this class is free for the whole journey.' },
+  just_sold: { status: 409, message: 'Someone else has just booked this berth. Please try again.' },
+};
+
+export function addBookingRoutes(app: FastifyInstance, pool: Pool): void {
+  app.post<{ Body: NewBooking }>('/bookings', {
+    schema: { querystring: NO_FIELDS, body: newBooking, response: { 201: booking } },
+  }, async (request, reply) => {
+    const result = await book(pool, request.body);
+    if (typeof result !== 'string') return reply.code(201).send(result);
+    const { status, message } = REFUSALS[result];
+    return reply.code(status).send({ error: result, message });
+  });
+
+  app.get<{ Params: { id: string } }>('/bookings/:id', {
+    schema: { querystring: NO_FIELDS, params: bookingId, response: { 200: booking } },
+  }, async (request, reply) => await findBooking(pool, request.params.id) ?? noSuchBooking(reply));
+
+  app.post<{ Params: { id: string } }>('/bookings/:id/cancel', {
+    schema: { querystring: NO_FIELDS, params: bookingId, body: { type: 'null' }, response: { 200: booking } },
+  }, async (request, reply) => await cancelBooking(pool, request.params.id) ?? noSuchBooking(reply));
+}
+
+function noSuchBooking(reply: FastifyReply): FastifyReply {
+  return reply.code(404).send({ error: 'no_such_booking', message: 'There is no booking with this id.' });
+}

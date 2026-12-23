@@ -1,4 +1,8 @@
-import type { RouteOptions } from 'fastify';
+import type { FastifyInstance, RouteOptions } from 'fastify';
+
+declare module 'fastify' {
+  interface FastifyReply { checkedBySchema: boolean }
+}
 
 /** For a route that takes no query string (or no fields at all). Anything sent is rejected. */
 export const NO_FIELDS = { type: 'object', additionalProperties: false, properties: {} };
@@ -11,7 +15,10 @@ const ERROR_ANSWER = {
 };
 
 /** Route options that would switch off a check made for every route. */
-const FORBIDDEN_OPTIONS = ['attachValidation', 'validatorCompiler', 'serializerCompiler', 'logSerializers'] as const;
+const FORBIDDEN_OPTIONS = [
+  'attachValidation', 'validatorCompiler', 'serializerCompiler', 'errorHandler', 'schemaErrorFormatter',
+  'logSerializers', 'logLevel',
+] as const;
 
 /**
  * Refuses to add a route unless it declares everything it accepts and answers, and forbids the rest.
@@ -49,12 +56,28 @@ export function requireSchema(route: RouteOptions): void {
 /**
  * Any status that a route did not declare must look like an error. Without this, Fastify sends such an
  * answer as it is, undeclared fields included. With it, writing the answer fails and the client gets a 500.
- * Text and buffers are not checked by any schema, so a handler must return objects.
  */
 export function declareErrorAnswer(route: RouteOptions): void {
   if (isObject(route.schema?.response)) {
     route.schema.response = { default: ERROR_ANSWER, ...route.schema.response };
   }
+}
+
+/**
+ * Fastify checks only objects against the declared answer. Text, buffers and streams would go out as they are,
+ * so they are refused: the client gets a 500 instead of, say, a whole row that was already JSON text.
+ */
+export function refuseUncheckedAnswers(app: FastifyInstance): void {
+  app.decorateReply('checkedBySchema', false);
+  app.addHook('preSerialization', (_request, reply, payload, done) => { // Runs for objects only.
+    reply.checkedBySchema = true;
+    done(null, payload);
+  });
+  app.addHook('onSend', (_request, reply, payload, done) => {
+    const empty = payload === undefined || payload === null || payload === '';
+    if (empty || reply.checkedBySchema) done(null, payload);
+    else done(new Error('a route must answer with an object, because text and streams skip its response schema'));
+  });
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
