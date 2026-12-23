@@ -68,7 +68,8 @@ async function applyNewFiles(client: Client, migrations: Migration[]): Promise<s
       // So that a SET in one file does not change what the next file does. RESET ALL leaves out SET ROLE.
       await client.query('RESET ALL; RESET SESSION AUTHORIZATION; RESET ROLE');
     } catch (error) {
-      throw new Error(`migration ${name} failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      // PostgreSQL's own message can repeat a passenger's data, so it stays in the cause.
+      throw new Error(`migration ${name} failed`, { cause: error });
     }
     await client.query('INSERT INTO migrations (name, checksum) VALUES ($1, $2)', [name, checksum]);
   }

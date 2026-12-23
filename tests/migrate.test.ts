@@ -60,7 +60,7 @@ test('if one file fails, nothing changes', async (t) => {
   const { write, run, tables } = await setUp(t);
   await write('0001-a.sql', 'CREATE TABLE a (n integer)');
   await write('0002-b.sql', 'CREATE TABLE b (n integer); SELECT 1/0');
-  await assert.rejects(run(), /division by zero/);
+  await assert.rejects(run(), { message: 'migration 0002-b.sql failed' });
   assert.deepEqual(await tables(), []);
 });
 
@@ -80,7 +80,7 @@ test('an error names the file that caused it', async (t) => {
   const { write, run } = await setUp(t);
   await write('0001-a.sql', 'CREATE TABLE a (n integer)');
   await write('0002-b.sql', 'SELECT 1/0');
-  await assert.rejects(run(), /0002-b\.sql.*division by zero/);
+  await assert.rejects(run(), { message: 'migration 0002-b.sql failed' });
 });
 
 test('a cancelled booking stays cancelled, even if our code asks otherwise', async (t) => {

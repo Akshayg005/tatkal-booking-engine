@@ -103,12 +103,40 @@ test('a setup that fails says why, without showing the row it was about', async 
   await client.connect();
   await client.query('CREATE TABLE migrations (name text, checksum text, applied_at timestamptz DEFAULT now(), CHECK (name IS NULL))');
   await client.end();
+  const { code, output } = await runSetup(url);
+  assert.equal(code, 1);
+  assert.match(output, /23514/); // PostgreSQL's code for a failed CHECK.
+  assert.doesNotMatch(output, /Failing row|0001-trains/);
+});
+
+test('a failed file is reported without the values that PostgreSQL repeats', async (t) => {
+  const { run } = await setUp(t, { '0001-a.sql': "SELECT 'Asha Sharma'::date" });
+  await assert.rejects(run(), (error: Error & { cause?: { code?: string } }) => {
+    assert.equal(error.message, 'migration 0001-a.sql failed');
+    assert.equal(error.cause?.code, '22007'); // Not a date.
+    return true;
+  });
+});
+
+test('a setup whose file fails names the file and says what PostgreSQL refused', async (t) => {
+  const { names } = await setUp(t, {});
+  const url = withDatabase(names[0] ?? '');
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  await client.query('CREATE TABLE trains (n integer)'); // The first file wants to make this table.
+  await client.end();
+  const { code, output } = await runSetup(url);
+  assert.equal(code, 1);
+  assert.match(output, /migration 0001-\S+\.sql failed/);
+  assert.match(output, /42P07/); // The table already exists.
+});
+
+async function runSetup(url: string): Promise<{ code: unknown; output: string }> {
   const child = spawn(process.execPath, [fileURLToPath(new URL('../../src/setup.ts', import.meta.url))], {
     env: { ...process.env, OWNER_DATABASE_URL: url, APP_DATABASE_PASSWORD: APP_PASSWORD },
   });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk: Buffer) => { output += chunk.toString(); });
-  assert.deepEqual(await once(child, 'close'), [1, null]);
-  assert.match(output, /23514/); // PostgreSQL's code for a failed CHECK.
-  assert.doesNotMatch(output, /Failing row|0001-trains/);
-});
+  const [code] = await once(child, 'close') as unknown[];
+  return { code, output };
+}

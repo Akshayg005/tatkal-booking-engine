@@ -15,6 +15,7 @@ try {
 } catch (error) {
   // Node would print the whole error, and PostgreSQL's errors can hold a passenger's data.
   console.error('setup failed', logSerializers.err(error));
+  if (error instanceof Error && error.cause) console.error('because of', logSerializers.err(error.cause));
   process.exitCode = 1;
 }
 
