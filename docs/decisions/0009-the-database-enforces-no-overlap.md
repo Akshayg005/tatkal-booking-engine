@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-23
 - **Gate:** 1
-- **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
+- **Status:** accepted
 
 ## Question
 
@@ -36,7 +36,13 @@ Known limit: a transaction that books several berths could still run into this. 
 
 ## Akshay's reasoning
 
-Not given yet.
+> Two protections
+
+The rule in the database stays in any case. Gate 2 tests a lock on top of it, which would let buyers of one berth take turns,
+and compares it with other ways. Whichever way wins, a mistake in it cannot sell a berth twice.
+
+A lock alone was considered first. It works only if every piece of code remembers it, and nothing reports a
+forgotten one.
 
 ## What would change my mind
 

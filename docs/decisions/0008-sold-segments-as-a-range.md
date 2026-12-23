@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-23
 - **Gate:** 1
-- **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
+- **Status:** accepted
 
 ## Question
 
@@ -25,7 +25,10 @@ half written. The gap between bookings on a berth can be seen by reading the row
 
 ## Akshay's reasoning
 
-Not given yet.
+> Never half saved
+
+One booking is one row, so it is there completely or not at all. Several rows can be saved together as well, in one
+transaction, but then every piece of code that books or cancels has to get that right.
 
 ## What would change my mind
 
