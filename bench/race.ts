@@ -49,7 +49,7 @@ async function asOwner<T>(database: string, work: (owner: Client) => Promise<T>)
   }
 }
 
-async function prepare(database: string): Promise<void> {
+async function prepare({ way, database }: RaceRecord): Promise<void> {
   await asOwner('postgres', async (owner) => {
     await owner.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
     await owner.query(`CREATE DATABASE ${database}`);
@@ -62,7 +62,8 @@ async function prepare(database: string): Promise<void> {
       FROM unnest($1::text[]) WITH ORDINALITY AS s (station, position)`, [STATIONS]);
     await owner.query("INSERT INTO berths (train_number, class, coach, number) SELECT '10000', 'SL', 'S1', n FROM generate_series(1, $1::integer) n", [BERTHS]);
     await owner.query("INSERT INTO runs (train_number, departs_on) SELECT '10000', date '2030-01-01' + n FROM generate_series(0, $1::integer - 1) n", [RUNS]);
-    await owner.query('ALTER TABLE runs ADD COLUMN version integer NOT NULL DEFAULT 0'); // For the "version" way only.
+    const { setup }: { setup?: string } = strategies[way];
+    if (setup) await owner.query(setup);
     if (options['without-rule']) { // Keep an index of the same kind, or every search would read the whole table.
       await owner.query(`ALTER TABLE bookings DROP CONSTRAINT no_berth_sold_twice;
         CREATE INDEX ON bookings USING gist (run_id, berth_id, segments) WHERE (cancelled_at IS NULL)`);
@@ -117,7 +118,7 @@ async function playRound(record: RaceRecord): Promise<void> {
       try {
         const result = await book(pool, wish(n), randomUUID(), (...rest) => {
           record.tries += 1;
-          return strategies[way](...rest);
+          return strategies[way].tryOnce(...rest);
         });
         if (typeof result === 'object') counts.sold += 1;
         else if (result === 'sold_out' || result === 'just_sold') counts[result] += 1;
@@ -151,7 +152,7 @@ async function report({ way, database, counts, errors, times, speeds, seconds, t
   for (const [reason, count] of errors) console.error(`${way}: ${count} x ${reason}`);
   console.log(`| ${[
     way, seconds.toFixed(0), next, (next / seconds).toFixed(0), `${Math.min(...speeds).toFixed(0)} to ${Math.max(...speeds).toFixed(0)}`,
-    slowest(0.5), slowest(0.99), slowest(1), counts.sold, counts.sold_out, counts.just_sold, counts.failed,
+    (counts.sold / seconds).toFixed(0), slowest(0.5), slowest(0.99), slowest(1), counts.sold, counts.sold_out, counts.just_sold, counts.failed,
     tries, (tries / next).toFixed(1), check?.twice,
   ].join(' | ')} |`);
   return check?.twice === 0 && counts.failed === 0 && answersMatch;
@@ -160,14 +161,14 @@ async function report({ way, database, counts, errors, times, speeds, seconds, t
 console.log(`${new Date().toISOString()}, ${cpus()[0]?.model}, ${LANES} buyers at once, ${options['without-rule'] ? 'WITHOUT' : 'with'} the rule in the database, `
   + `${options['fast-saves'] ? 'NOT waiting' : 'waiting'} for the disk, rounds: ${ROUNDS}`);
 console.log('Times are in milliseconds, from the request to the final answer.\n');
-console.log('| Way | Seconds | Buyers | Per second | In its slowest and fastest round | Middle | Slowest 1% from | Slowest | Sold | Sold out | Try again | Failed | Tries | Per buyer | Clashing sales |');
-console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+console.log('| Way | Seconds | Buyers answered | Answered per second | In its slowest and fastest round | Berths sold per second | Middle time | Slowest 1% from | Slowest | Sold | Sold out | Try again | Failed | Tries | Tries per buyer | Clashing sales |');
+console.log(`|${'---|'.repeat(16)}`);
 await asOwner('postgres', async (owner) => {
   // Two benchmarks at once would delete each other's databases, and slow each other down. The number is any fixed one.
   const { rows } = await owner.query<{ free: boolean }>('SELECT pg_try_advisory_lock(20261227) AS free');
   if (!rows[0]?.free) throw new Error('another benchmark is running');
   const records = chosen.map(newRecord);
-  for (const { database } of records) await prepare(database);
+  for (const record of records) await prepare(record);
   for (let round = 0; round < ROUNDS; round += 1) {
     // Every round starts with another way, so that none always follows the same one.
     for (let turn = 0; turn < records.length; turn += 1) {
@@ -178,3 +179,4 @@ await asOwner('postgres', async (owner) => {
   for (const record of records) if (!await report(record)) process.exitCode = 1;
   for (const { database } of records) await owner.query(`DROP DATABASE ${database} WITH (FORCE)`);
 });
+console.log(`\nFinished at ${new Date().toISOString()}.`);
