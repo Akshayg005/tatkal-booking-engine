@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-27
 - **Gate:** 2
-- **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
+- **Status:** accepted
 
 ## Question
 
@@ -27,7 +27,10 @@ train fills up in order, and only buyers who really clash are spread out.
 
 ## Akshay's reasoning
 
-Not given yet.
+> Fewer repeated clashes
+
+Buyers who lose a race and spread out over the free berths seldom pick the same one again. The price is a less tidy train, where
+gaps can be left that fit nobody.
 
 ## What would change my mind
 

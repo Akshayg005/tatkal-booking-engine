@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-27
 - **Gate:** 2
-- **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
+- **Status:** accepted
 
 ## Question
 
@@ -41,7 +41,10 @@ a standard yet. It puts the key in quotes, which we do not. Like the draft, we a
 
 ## Akshay's reasoning
 
-Not given yet.
+> Never out of step
+
+The booking and its key are saved together, so a crash cannot leave one without the other. The price is that refusals are not
+remembered: a repeat after "sold out" looks again, and its answer can change.
 
 ## What would change my mind
 
