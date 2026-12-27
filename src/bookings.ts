@@ -40,14 +40,17 @@ const DESCRIBE_BOOKING = `
 /**
  * Books a berth that is free for the whole journey: the first one, or a random one after losing a race for it (0014).
  * A key that already has a booking gives that booking again, so sending a request twice never books twice (I3).
+ * Only the benchmark passes tryOnce, to compare other ways to handle the race.
  */
-export async function book(pool: Pool, wanted: NewBooking, key: string): Promise<Booking | BookingRefusal> {
+export async function book(
+  pool: Pool, wanted: NewBooking, key: string, tryOnce = tryToBook,
+): Promise<Booking | BookingRefusal> {
   const deadline = performance.now() + RETRY_FOR;
   const journey = await findJourney(pool, wanted);
   if (typeof journey === 'string') return journey;
-  let result = await tryToBook(pool, journey, wanted, key, 'first');
+  let result = await tryOnce(pool, journey, wanted, key, 'first');
   while (result === 'just_sold' && performance.now() < deadline) {
-    result = await tryToBook(pool, journey, wanted, key, 'random');
+    result = await tryOnce(pool, journey, wanted, key, 'random');
   }
   return result;
 }
