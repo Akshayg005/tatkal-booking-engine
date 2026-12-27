@@ -49,4 +49,4 @@ Truth: docs/SPEC.md, docs/decisions/, docs/VERSIONS.md, docs/MAP.md.
 - Test: `npm test` (starts the database container first; needs Docker running)
 - Lint: `npm run lint`
 - Typecheck: `npm run typecheck`
-- Bench: added at Gate 2. Chaos: added at Gate 3.
+- Bench: `npm run bench` (about 6 minutes; close other programs first). Chaos: added at Gate 3.

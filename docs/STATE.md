@@ -1,6 +1,7 @@
 # State
 
-**Gate 1, in progress.** The code is built and tested, and the decisions are made. Gate 0 is signed off; Gate 1's sign-off is still open.
+**Gate 2, in progress.** The code is built and tested, the decisions are made, and the demos are shown. Still open: the rest of the
+safety run, the reviews and the sign-off. Gates 0 and 1 are signed off.
 
 ## Done
 
@@ -14,23 +15,26 @@
 - Gate 1 demos: 5,000 random sequences (56,173 bookings) without a double sale; the query plan with and without the index;
   the overlap rule removed in a throwaway copy.
 - Gate 1 fixes for what adversary, reviewer and security-auditor found. The main one: buyers racing for one berth no longer get a 500.
+- Gate 2 decisions 0013 to 0015, accepted by Akshay.
+- Gate 2: a buyer who loses a race gets another free berth, a repeated request gives the same booking, and `npm run bench` compares five
+  ways to handle the race. Results in [BENCHMARKS.md](BENCHMARKS.md): the speed of all five, and a million tries each for two of them.
+- Gate 2 demos: two buyers of one berth with and without the rule, ten copies of one request, and a deadlock.
 
 ## Next
 
-- security-auditor re-tests SEC-022 and looks at fast-check.
-- Gate 1 sign-off by Akshay.
+- Safety run for the other three ways, about an hour: `npm run bench -- --tries 1000000 --fast-saves run-lock version serializable`. Then
+  complete table 2 in BENCHMARKS.md.
+- adversary, reviewer, docs-scout and security-auditor look at Gate 2, including SEC-013, and what they find is fixed.
+- Gate 2 sign-off by Akshay.
 
 ## To settle in later gates
 
-- **Gate 2, retries:** when two buyers pick the same berth, one gets 409 `just_sold` even if other berths are free. In a rush,
-  everyone picks the same first berth.
-- **Gate 2, lost answers (SEC-013):** a berth can be sold without its buyer learning the id, because the client hung up or because
-  saving took longer than our 2.5-second limit. PostgreSQL's own 2-second limit does not cover the save. The buyer tries
-  again and gets a second berth.
-- **Gate 2, request headers:** routes check the address, the query string and the body, but not headers. Settle this before retries use
-  a header, such as an idempotency key.
-- **Gate 2, deadlocks:** a transaction that books several berths could still run into one (0009). PostgreSQL's report on who waited
-  for whom is hidden by our log settings (`log_error_verbosity` in compose.yaml), so change them while studying it.
+- **Several berths in one booking:** a transaction that takes more than one berth can run into a deadlock (0009), so it must always take
+  them in the same order. PostgreSQL's report on who waited for whom is hidden by our log settings (`log_error_verbosity` in
+  compose.yaml).
+- **Clients that lose an answer:** they are safe only if they repeat with the same key. The README says so, but our own error answers
+  do not.
+- **Gate 4, races:** "rule and retry" and the lock on one berth race again in the big rush, through the whole server (0013).
 - **Gate 4, finding a berth:** on a nearly full train the search looks at every sold berth first. In the query plan demo, on a train
   with 720 berths, that was 719 of them.
 - **Gate 4, overload:** when all 10 database connections stay busy for 2 seconds, the requests that are waiting get a 500. They should

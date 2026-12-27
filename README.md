@@ -5,7 +5,7 @@ Built with Node.js, TypeScript and PostgreSQL.
 
 **Status: Gate 2 of 7.** Buyers can book a berth for part of a journey at the same moment, repeat a request safely, read the booking
 and cancel it.
-Holds, payments, the waitlist and sign-in come later. No performance has been measured yet. When it is, all load will be
+Holds, payments, the waitlist and sign-in come later. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
 simulated, on one laptop that also runs the server and the database.
 
 ## Start it
@@ -71,6 +71,7 @@ You also need [Node.js](https://nodejs.org/en/download) 24.24 or a later 24.x ve
 | `npm ci` | Installs the exact pinned packages |
 | `npm test` | Starts the database if needed, then runs the tests in separate databases. The database keeps running afterwards |
 | `npm run test:invariants -- 5000` | Tries 5,000 random sequences of bookings and cancellations, and looks for a berth sold twice |
+| `npm run bench` | Compares five ways to handle buyers who race for the same berths. Takes about 6 minutes |
 | `npm run lint` | Looks for common mistakes, such as a forgotten `await` |
 | `npm run typecheck` | Checks the types |
 
@@ -79,4 +80,5 @@ You also need [Node.js](https://nodejs.org/en/download) 24.24 or a later 24.x ve
 - [docs/MAP.md](docs/MAP.md): how the parts connect, with links to the code
 - [docs/SPEC.md](docs/SPEC.md): what the system promises, and its target numbers
 - [docs/decisions/](docs/decisions/README.md): why it is built this way
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md): what was measured, and how to measure it again
 - [PLAN.md](PLAN.md): the gates, from this skeleton to the full system
