@@ -20,6 +20,9 @@ Fifth audit: 2026-12-24, on commit `10b7a98`. It re-tested SEC-013, SEC-014, SEC
 added SEC-022 and SEC-023. Races and failures ran in a throwaway PostgreSQL with the same image and settings.
 Sixth audit: 2026-12-24, on commit `ef184e3`. It re-tested SEC-014, SEC-022 and SEC-023 in a throwaway PostgreSQL, and checked the new `RESET`
 after each migration file, without a new finding.
+Seventh audit: 2026-12-27, on commit `0dc0aff`. It re-tested SEC-022, and checked the new development dependency fast-check 5.0.1 and the pure-rand
+8.4.2 it brings, without a finding. Both checksums in `package-lock.json` match the npm registry, no package in the file has an install script, and
+`npm audit` knew no vulnerability in any of the 160 packages on that day. The running image contains neither of the two.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -435,7 +438,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-022: a failed migration prints personal data
 
 - **Severity:** Low (Medium once real users exist)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/migrate.ts` line 64, `src/setup.ts` line 10
 - **Evidence:** In a throwaway database with two bookings under the same name, a new file `CREATE UNIQUE INDEX one_name ON bookings (passenger_name)` failed.
   `setup.ts` printed the whole PostgreSQL error, including `detail: 'Key (passenger_name)=(AUDIT-NAME) is duplicated.'` and the text of the file.
@@ -452,6 +455,9 @@ For fixed findings, the location and evidence describe the code as it was before
   - Suggested: throw `migration <file> failed` without PostgreSQL's message, and let `setup.ts` also print `logSerializers.err(error.cause)`. Tested in a
     copy: the name was gone in both cases, and the file, the code and the constraint were still shown.
   - PostgreSQL's own log keeps that message too (see SEC-019), so a migration should not put values into messages.
+- **Re-tested:** 2026-12-27, seventh audit, fixed. In a throwaway database, twelve different failing files ran through `setup.ts`, among them casts to a date, an
+  integer and a UUID, and a `RAISE EXCEPTION` with the name in its message, detail and hint. None showed the name. Each printed the name of the file and
+  PostgreSQL's code, and ended with exit code 1. PostgreSQL's own log still keeps the message, as described above.
 
 ### SEC-023: the server's database user can block every migration, without an error
 
