@@ -16,6 +16,7 @@ docs-scout has checked it against the official documentation.
 | typescript-eslint | 8.77.0 | Lint rules for TypeScript | https://typescript-eslint.io/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | @eslint/js | 10.0.1 | ESLint's basic rules | https://eslint.org/docs/latest/use/configure/configuration-files | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | @types/node | 24.19.5 | Node's types, for the typecheck | https://www.npmjs.com/package/@types/node | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
+| fast-check | 5.0.1 | Random booking tests | https://fast-check.dev/docs/introduction/ | 2026-12-24 | [0012](decisions/0012-random-tests-with-fast-check.md) |
 | node (Docker image) | 24.24.0-trixie-slim | Runs the server | https://hub.docker.com/_/node | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | postgres (Docker image) | 18.7-trixie | Runs the database | https://hub.docker.com/_/postgres | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | actions/checkout | v7 | CI: gets the code | https://github.com/actions/checkout | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |

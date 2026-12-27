@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-23
 - **Gate:** 1
-- **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
+- **Status:** accepted
 
 ## Question
 
@@ -29,7 +29,10 @@ cancel it, so answers leave out the passenger's name.
 
 ## Akshay's reasoning
 
-Not given yet.
+> Safe and quick
+
+Nobody can guess an id in practice, and new ids are still quick to write during the rush, because they land next to each
+other in the index.
 
 ## What would change my mind
 

@@ -1,6 +1,6 @@
 # State
 
-**Gate 1, in progress.** The code is built and tested. Akshay's decisions and his sign-off for Gates 0 and 1 are still open.
+**Gate 1, in progress.** The code is built and tested, and the decisions are made. Gate 0 is signed off; Gate 1's sign-off is still open.
 
 ## Done
 
@@ -10,16 +10,15 @@
 - Reports from adversary, reviewer, docs-scout and security-auditor, and fixes for what they found.
 - CI is green on GitHub, and the reviewer followed the README from a fresh clone without problems.
 - Gate 1: tables and migrations, a database user with few rights, separate test databases, and booking, reading and cancelling.
-- Gate 1 demos: 5,000 random sequences (125,000 steps) without a double sale; the query plan with and without the index;
+- Gate 1 decisions 0008 to 0012, accepted by Akshay. The random tests moved to fast-check (0012).
+- Gate 1 demos: 5,000 random sequences (56,173 bookings) without a double sale; the query plan with and without the index;
   the overlap rule removed in a throwaway copy.
 - Gate 1 fixes for what adversary, reviewer and security-auditor found. The main one: buyers racing for one berth no longer get a 500.
 
 ## Next
 
-- **Akshay decides:** decision records 0008 to 0012 are provisional picks by Claude, made so that work could continue. Changing
-  one means reworking the code behind it.
-- security-auditor re-tests SEC-013, 014, 016, 017, 019 and 021, and adversary attacks the fixes.
-- Gate 0 and Gate 1 sign-off by Akshay.
+- security-auditor re-tests SEC-022 and looks at fast-check.
+- Gate 1 sign-off by Akshay.
 
 ## To settle in later gates
 

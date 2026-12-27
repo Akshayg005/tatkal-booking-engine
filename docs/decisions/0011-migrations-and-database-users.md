@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-23
 - **Gate:** 1
-- **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
+- **Status:** accepted
 
 ## Question
 
@@ -12,7 +12,7 @@ How do changes to the tables reach every copy of the database, and with which ri
 
 | Option | Cost | Failure mode | What we would measure |
 |---|---|---|---|
-| Numbered SQL files and a small runner of our own | About 50 lines to write and test | A bug in the runner is our bug | Whether two runners at once, or a failing file, leave the tables half changed |
+| Numbered SQL files and a small runner of our own | About 90 lines to write and test | A bug in the runner is our bug | Whether two runners at once, or a failing file, leave the tables half changed |
 | A migration package | A dependency to follow and update | Its conventions hide what runs | Same |
 | Files that PostgreSQL's Docker image runs when it creates the database | Nothing to write | They run only once, so a second change never arrives | Not worth measuring |
 
@@ -35,7 +35,12 @@ A file cannot contain `COMMIT`, which would end that transaction halfway: the ru
 
 ## Akshay's reasoning
 
-Not given yet.
+> Small enough to own
+
+About 90 lines can be read and tested completely. `node-pg-migrate` was looked at as the alternative: many projects have proven
+it, and it takes a lock too. We would still need code of our own for the password of `booking_app` and for safe error
+messages, and we found no check there for a file that was edited after it was applied. What we accept: a mistake in our runner is ours
+to find. The reviews of Gate 1 found several, now fixed and tested.
 
 ## What would change my mind
 
