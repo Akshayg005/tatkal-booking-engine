@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import type { Booking } from '../src/bookings.ts';
-import { appForTest } from './helpers.ts';
+import { appForTest, withNewKey } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 const stations = ['A', 'B', 'C', 'D'];
@@ -13,7 +13,8 @@ async function setUp(t: TestContext, berths: number) {
   const app = appForTest(t);
   const train = await addTrain({ stations, berths });
   const post = (from: string, to: string, change: object = {}) => app.inject({
-    method: 'POST', url: '/bookings', payload: { train, date: DATE, class: 'SL', from, to, passengerName: 'Asha', ...change },
+    method: 'POST', url: '/bookings', headers: withNewKey(),
+    payload: { train, date: DATE, class: 'SL', from, to, passengerName: 'Asha', ...change },
   });
   const book = async (from: string, to: string): Promise<Booking> => {
     const response = await post(from, to);
@@ -116,37 +117,59 @@ test('an unknown booking is a 404, and an id that is not an id is a 400', async 
   }
 });
 
-/** Books a berth while another sale of it is unfinished, and then ends that other sale. */
-async function bookBehindAnother(t: TestContext, end: 'COMMIT' | 'ROLLBACK') {
-  const { train, post } = await setUp(t, 1);
+/** Sends bookings while another sale of berth 1 is unfinished, and then ends that other sale. */
+async function bookBehindAnother(t: TestContext, end: 'COMMIT' | 'ROLLBACK', { berths = 1, holdFor = 0, buyers = 1 } = {}) {
+  const { train, post } = await setUp(t, berths);
   return asOwner(async (other) => {
     const { rows } = await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await other.query('BEGIN');
-    await other.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name)
-      SELECT $1, r.id, b.id, 0, 3, 'Ravi' FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
+    await other.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
+      SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid() FROM runs r JOIN berths b USING (train_number)
+      WHERE train_number = $1 AND b.number = 1`, [train]);
 
     // Our server cannot see the unfinished sale, so it picks the same berth, and PostgreSQL makes it wait.
-    const slower = post('B', 'C');
+    const slower = Array.from({ length: buyers }, () => post('B', 'C'));
     await asOwner(async (watcher) => {
       const deadline = Date.now() + 1500; // Without it, a missing constraint would leave this test waiting forever.
-      for (let waiting = 0; waiting === 0; await sleep(10)) {
+      for (let waiting = 0; waiting < buyers; await sleep(10)) {
         assert.ok(Date.now() < deadline, 'nobody waited for the unfinished sale');
         const found = await watcher.query('SELECT FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))', [rows[0]?.pid]);
         waiting = found.rowCount ?? 0;
       }
     });
+    await sleep(holdFor);
     await other.query(end);
-    return slower;
+    return Promise.all(slower);
   });
 }
 
-test('I1: when another sale of the same berth finishes first, the slower buyer is asked to try again', async (t) => {
-  const response = await bookBehindAnother(t, 'COMMIT');
+test('I1: when another sale of the last berth finishes first, the slower buyer hears that it is sold out', async (t) => {
+  const [response] = await bookBehindAnother(t, 'COMMIT');
+  assert.ok(response);
+  assert.equal(response.statusCode, 409, response.body);
+  assert.equal(response.json<{ error: string }>().error, 'sold_out');
+});
+
+test('buyers who lose the same berth all get another one, spread over the free berths', async (t) => {
+  const responses = await bookBehindAnother(t, 'COMMIT', { berths: 40, buyers: 8 });
+  const berths = responses.map((response) => {
+    assert.equal(response.statusCode, 201, response.body);
+    return response.json<Booking>().berth;
+  });
+  assert.equal(new Set(berths).size, 8);
+  // If each of them moved on to the next berth, they would keep meeting there, and end up on berths 2 to 9.
+  assert.ok(Math.max(...berths) > 9, `berths ${berths.join()}`);
+});
+
+test('a buyer who has lost for more than a second is asked to try again', async (t) => {
+  const [response] = await bookBehindAnother(t, 'COMMIT', { berths: 2, holdFor: 1100 });
+  assert.ok(response);
   assert.equal(response.statusCode, 409, response.body);
   assert.equal(response.json<{ error: string }>().error, 'just_sold');
 });
 
 test('when the other sale of the same berth is undone, the slower buyer gets the berth', async (t) => {
-  const response = await bookBehindAnother(t, 'ROLLBACK');
+  const [response] = await bookBehindAnother(t, 'ROLLBACK');
+  assert.ok(response);
   assert.equal(response.statusCode, 201, response.body);
 });

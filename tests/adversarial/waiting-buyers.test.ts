@@ -5,7 +5,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Client } from 'pg';
 import type { Booking } from '../../src/bookings.ts';
-import { appForTest } from '../helpers.ts';
+import { appForTest, withNewKey } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 
 /** A train from A to D with one berth, and short ways to use it. */
@@ -13,12 +13,13 @@ async function setUp(t: TestContext) {
   const app = appForTest(t);
   const train = await addTrain({ stations: ['A', 'B', 'C', 'D'], berths: 1 });
   const buy = (journey: string, passengerName = 'Asha') => app.inject({
-    method: 'POST', url: '/bookings', payload: { train, date: DATE, class: 'SL', from: journey[0], to: journey[1], passengerName },
+    method: 'POST', url: '/bookings', headers: withNewKey(),
+    payload: { train, date: DATE, class: 'SL', from: journey[0], to: journey[1], passengerName },
   });
   const cancel = (id: string) => app.inject({ method: 'POST', url: `/bookings/${id}/cancel` });
   const sellAll = (rival: Client) => rival.query(`
-    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name)
-    SELECT $1, r.id, b.id, 0, 3, 'Ravi' FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
+    SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid() FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
   const saved = async () => (await asOwner((owner) => owner.query<{ id: string; name: string; from: number; to: number }>(`
     SELECT id, passenger_name AS name, from_stop AS "from", to_stop AS "to"
     FROM bookings WHERE train_number = $1 AND cancelled_at IS NULL`, [train]))).rows;
@@ -61,7 +62,7 @@ test('I1: when a sale is undone, the buyers who waited for it share the berth, a
   assert.deepEqual(booked.sort(), sold.map(({ id }) => id).sort());
   answers.forEach((answer, i) => {
     if (answer.statusCode === 201) return;
-    assert.equal(answer.json<{ error: string }>().error, 'just_sold', answer.body);
+    assert.match(answer.json<{ error: string }>().error, /^(sold_out|just_sold)$/, answer.body);
     const wanted = { from: 'ABCD'.indexOf(journeys[i]?.[0] ?? ''), to: 'ABCD'.indexOf(journeys[i]?.[1] ?? '') };
     assert.ok(sold.some((other) => overlaps(other, wanted)), `${journeys[i]} was refused, but nobody bought any part of it`);
   });

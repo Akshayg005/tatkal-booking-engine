@@ -1,10 +1,11 @@
-// Claims: no berth is sold twice (I1), and a buyer who loses a race gets 409, not a failure of ours (0009).
+// Claims: no berth is sold twice (I1), a buyer who loses a race never gets a failure of ours (0009), and nobody hears
+// "sold out" while a berth is free (0014).
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import type { Booking } from '../../src/bookings.ts';
-import { appDatabase, appForTest } from '../helpers.ts';
+import { appDatabase, appForTest, withNewKey } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 
 const DATABASE = 'booking_test_races'; // Its own, because allAtOnce locks a whole table.
@@ -19,7 +20,8 @@ async function openServers(t: TestContext, count: number): Promise<FastifyInstan
 }
 
 const buy = (server: FastifyInstance, train: string, from: string, to: string) => server.inject({
-  method: 'POST', url: '/bookings', payload: { train, date: DATE, class: 'SL', from, to, passengerName: 'Asha' },
+  method: 'POST', url: '/bookings', headers: withNewKey(),
+  payload: { train, date: DATE, class: 'SL', from, to, passengerName: 'Asha' },
 });
 
 /** Counts answers, such as { "201": 1, "409": 1 }. */
@@ -61,13 +63,13 @@ test('two buyers of the last berth: one gets it, and the other gets 409', { time
   });
 });
 
-test('twenty buyers on two servers get 201 or 409, never 500', { timeout: 60_000 }, async (t) => {
+test('twenty buyers on two servers buy all five berths, and nobody gets a 500', { timeout: 60_000 }, async (t) => {
   await inRounds(t, 10, async (round) => {
     const servers = await openServers(round, 2);
     const train = await addTrain({ stations: STATIONS, berths: 5 }, DATABASE);
     const counts = await allAtOnce(20, () => servers.flatMap((server) =>
       Array.from({ length: 10 }, () => buy(server, train, 'A', 'D'))));
-    assert.deepEqual(Object.keys(counts), ['201', '409'], JSON.stringify(counts));
+    assert.deepEqual(counts, { 201: 5, 409: 15 });
   });
 });
 

@@ -36,8 +36,8 @@ A unique rule, `one_booking_per_key`, has the last word, as for I1.
 - **Headers in our route rules.** Every client sends headers that we do not know, so they cannot be refused like unknown fields in
   a body. Instead, a route declares the headers it uses, and its code sees only those.
 
-The header's name comes from an [IETF draft](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/) that never became
-a standard. It puts the key in quotes, which we do not. Like the draft, we answer 400 for a missing key and 422 for a reused one.
+The header's name comes from an [IETF draft](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/) that is not
+a standard yet. It puts the key in quotes, which we do not. Like the draft, we answer 400 for a missing key and 422 for a reused one.
 
 ## Akshay's reasoning
 

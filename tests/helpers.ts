@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { TestContext } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
@@ -20,6 +21,9 @@ export function withDatabase(name: string): string {
 
 // Nothing listens on port 1, so this behaves like a database that is switched off.
 export const DEAD_DATABASE_URL = 'postgres://booking:secret-password@127.0.0.1:1/booking';
+
+/** The header that makes a request a new booking, and not a repeat of an earlier one. */
+export const withNewKey = () => ({ 'idempotency-key': randomUUID() });
 
 /** Builds the real app for one test, and closes it (and its pool) when the test ends. */
 export function appForTest(t: TestContext, databaseUrl = DATABASE_URL): FastifyInstance {

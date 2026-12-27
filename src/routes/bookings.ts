@@ -4,6 +4,8 @@ import { book, cancelBooking, findBooking, type BookingRefusal, type NewBooking 
 import { NO_FIELDS } from '../route-rules.ts';
 
 const text = { type: 'string' };
+// The format alone also accepts "urn:uuid:" in front, which PostgreSQL does not.
+const uuid = { type: 'string', format: 'uuid', maxLength: 36 };
 const train = { type: 'string', pattern: '^[0-9]{5}$' };
 const station = { type: 'string', pattern: '^[A-Z]{1,5}$' };
 
@@ -25,6 +27,12 @@ const newBooking = {
     },
   },
 };
+// The client makes one key for every booking it wants, and sends it again with every repeat.
+const headers = {
+  type: 'object',
+  required: ['idempotency-key'],
+  properties: { 'idempotency-key': uuid },
+};
 const booking = {
   type: 'object',
   additionalProperties: false,
@@ -38,22 +46,22 @@ const bookingId = {
   type: 'object',
   additionalProperties: false,
   required: ['id'],
-  // The format alone also accepts "urn:uuid:" in front, which PostgreSQL does not.
-  properties: { id: { type: 'string', format: 'uuid', maxLength: 36 } },
+  properties: { id: uuid },
 };
 
 const REFUSALS: Record<BookingRefusal, { status: number; message: string }> = {
   no_such_train: { status: 404, message: 'This train does not run on this date.' },
   no_such_journey: { status: 400, message: 'This train does not go from the first station to the second.' },
   sold_out: { status: 409, message: 'No berth in this class is free for the whole journey.' },
-  just_sold: { status: 409, message: 'Someone else has just booked this berth. Please try again.' },
+  just_sold: { status: 409, message: 'Other buyers were faster. Please try again.' },
+  key_reused: { status: 422, message: 'This key was used for a different booking. Use a new key for every booking.' },
 };
 
 export function addBookingRoutes(app: FastifyInstance, pool: Pool): void {
-  app.post<{ Body: NewBooking }>('/bookings', {
-    schema: { querystring: NO_FIELDS, body: newBooking, response: { 201: booking } },
+  app.post<{ Body: NewBooking; Headers: { 'idempotency-key': string } }>('/bookings', {
+    schema: { querystring: NO_FIELDS, headers, body: newBooking, response: { 201: booking } },
   }, async (request, reply) => {
-    const result = await book(pool, request.body);
+    const result = await book(pool, request.body, request.headers['idempotency-key']);
     if (typeof result !== 'string') return reply.code(201).send(result);
     const { status, message } = REFUSALS[result];
     return reply.code(status).send({ error: result, message });

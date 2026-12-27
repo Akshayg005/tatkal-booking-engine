@@ -43,6 +43,36 @@ test('a route that does not declare what it expects cannot be added', (t) => {
   assert.throws(() => app.get('/berths/:id', { schema: answer }, handler), /:id must declare its params$/);
 });
 
+test('a route sees only the headers that it declares, and checks them', async (t) => {
+  const app = appForTest(t);
+  const seen: unknown[] = [];
+  const look = (request: { headers: object }) => {
+    seen.push(request.headers);
+    return {};
+  };
+  const headers = { type: 'object', required: ['x-key'], properties: { 'x-key': { type: 'string', maxLength: 3 } } };
+  app.get('/none', { schema: answer }, look);
+  app.get('/one', { schema: { headers, ...answer } }, look);
+  const send = (url: string, key: object) => app.inject({ method: 'GET', url, headers: { ...key, 'x-other': 'surprise' } });
+  assert.equal((await send('/none', {})).statusCode, 200);
+  assert.equal((await send('/one', { 'x-key': 'abc' })).statusCode, 200);
+  assert.equal((await send('/one', {})).statusCode, 400);
+  assert.equal((await send('/one', { 'x-key': 'long' })).statusCode, 400);
+  assert.deepEqual(seen, [{}, { 'x-key': 'abc' }]);
+});
+
+test('a header schema that leaves something open cannot be added', (t) => {
+  const app = appForTest(t);
+  const text = { type: 'string' };
+  for (const headers of [
+    {}, { type: 'object' }, { type: 'object', properties: { 'x-key': {} } }, { type: 'object', properties: { 'X-Key': text } },
+    { type: 'object', properties: { 'x-key': text }, patternProperties: { '^x-': text } },
+    { type: 'object', properties: { 'x-key': text }, additionalProperties: false }, // Would refuse every client.
+  ]) {
+    assert.throws(() => app.get('/open', { schema: { headers, ...answer } }, () => ({})), /headers/, JSON.stringify(headers));
+  }
+});
+
 test('an internal error is hidden from the client', async (t) => {
   const app = appForTest(t);
   app.get('/boom', { schema: answer }, () => {

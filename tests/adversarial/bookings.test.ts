@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import net from 'node:net';
 import { test, type TestContext } from 'node:test';
 import type { Booking } from '../../src/bookings.ts';
-import { appForTest } from '../helpers.ts';
+import { appForTest, withNewKey } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 import { portOf } from './support.ts';
 
@@ -14,7 +14,8 @@ async function setUp(t: TestContext, berths: number) {
   const app = appForTest(t);
   const train = await addTrain({ stations: ['A', 'B'], berths });
   const post = (change: object = {}) => app.inject({
-    method: 'POST', url: '/bookings', payload: { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha', ...change },
+    method: 'POST', url: '/bookings', headers: withNewKey(),
+    payload: { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha', ...change },
   });
   return { app, train, post };
 }
@@ -70,7 +71,7 @@ test('a name with broken bytes is refused, not repaired', async (t) => {
   const body = JSON.stringify({ train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'A?' });
   const payload = Buffer.from(body);
   payload[body.indexOf('?')] = 0xff; // Never valid in UTF-8.
-  const response = await app.inject({ method: 'POST', url: '/bookings', payload, headers: { 'content-type': 'application/json' } });
+  const response = await app.inject({ method: 'POST', url: '/bookings', payload, headers: { ...withNewKey(), 'content-type': 'application/json' } });
   assert.equal(response.statusCode, 400, response.body);
   assert.equal((await post()).statusCode, 201); // Nothing was sold.
 });

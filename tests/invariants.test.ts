@@ -2,7 +2,7 @@
 // For thousands of sequences: npm run test:invariants -- 5000
 // A failure prints a seed and a path. To repeat its shortest sequence: npm run test:invariants -- 1 <seed> <path>
 import assert from 'node:assert/strict';
-import { randomInt } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import * as fc from 'fast-check';
 import type { Pool } from 'pg';
@@ -66,7 +66,7 @@ test('I1: random bookings and cancellations never sell a berth twice', { timeout
       const free = berths.findIndex((segments) => segments.slice(from, to).every((holder) => holder === ''));
       const result = await book(pool, {
         train, date: DATE, class: 'SL', from: STATIONS[from] ?? '', to: STATIONS[to] ?? '', passengerName: 'Asha',
-      });
+      }, randomUUID());
       if (free < 0) {
         assert.equal(result, 'sold_out');
         counts.refused += 1;
@@ -105,8 +105,8 @@ test('I1: the database refuses an overlapping sale even if our code asks for it'
   const train = await addTrain({ stations: STATIONS, berths: 1 });
   await asOwner((owner) => owner.query("INSERT INTO runs (train_number, departs_on) VALUES ($1, '2030-06-16')", [train]));
   const insert = (from: number, to: number, date = DATE) => pool.query(`
-    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name)
-    SELECT $1, r.id, b.id, $2, $3, 'Asha' FROM runs r JOIN berths b USING (train_number)
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
+    SELECT $1, r.id, b.id, $2, $3, 'Asha', gen_random_uuid() FROM runs r JOIN berths b USING (train_number)
     WHERE train_number = $1 AND r.departs_on = $4`, [train, from, to, date]);
   await insert(1, 3);
   await assert.rejects(insert(2, 4), /no_berth_sold_twice/);

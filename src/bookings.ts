@@ -1,4 +1,6 @@
-import type { Pool } from 'pg';
+import type { ClientBase, Pool } from 'pg';
+
+const RETRY_FOR = 1000; // Milliseconds. No new try starts later than this.
 
 export interface NewBooking {
   train: string;
@@ -22,7 +24,7 @@ export interface Booking {
   berth: number;
 }
 
-export type BookingRefusal = 'no_such_train' | 'no_such_journey' | 'sold_out' | 'just_sold';
+export type BookingRefusal = 'no_such_train' | 'no_such_journey' | 'sold_out' | 'just_sold' | 'key_reused';
 
 // Dates leave PostgreSQL as text, because pg would turn them into a moment in the server's own time zone.
 const DESCRIBE_BOOKING = `
@@ -35,33 +37,59 @@ const DESCRIBE_BOOKING = `
   JOIN stops f ON f.train_number = k.train_number AND f.position = k.from_stop
   JOIN stops t ON t.train_number = k.train_number AND t.position = k.to_stop`;
 
-/** Books the first berth that is free for the whole journey. */
-export async function book(pool: Pool, wanted: NewBooking): Promise<Booking | BookingRefusal> {
+/**
+ * Books a berth that is free for the whole journey: the first one, or a random one after losing a race for it (0014).
+ * A key that already has a booking gives that booking again, so sending a request twice never books twice (I3).
+ */
+export async function book(pool: Pool, wanted: NewBooking, key: string): Promise<Booking | BookingRefusal> {
+  const deadline = performance.now() + RETRY_FOR;
   const journey = await findJourney(pool, wanted);
   if (typeof journey === 'string') return journey;
-  const { rows } = await pool.query<Booking | { id: null }>(`
-    WITH free AS (
+  let result = await tryToBook(pool, journey, wanted, key, 'first');
+  while (result === 'just_sold' && performance.now() < deadline) {
+    result = await tryToBook(pool, journey, wanted, key, 'random');
+  }
+  return result;
+}
+
+/** One look and one try. "just_sold" means that a berth was free when we looked, but not when we booked. */
+export async function tryToBook(
+  database: Pool | ClientBase, journey: Journey, wanted: NewBooking, key: string, choice: 'first' | 'random',
+): Promise<Booking | BookingRefusal> {
+  const { rows } = await database.query<Booking & { id: string | null; reused: boolean; sawFreeBerth: boolean }>(`
+    WITH earlier AS (
+      SELECT * FROM bookings WHERE idempotency_key = $7
+    ), free AS (
       SELECT b.id
       FROM berths b
       WHERE b.train_number = $2 AND b.class = $3 AND NOT EXISTS (
         SELECT FROM bookings k
         WHERE k.run_id = $1 AND k.berth_id = b.id AND k.segments && int4range($4, $5) AND k.cancelled_at IS NULL
       )
-      ORDER BY b.coach, b.number
+      ORDER BY CASE WHEN $8 THEN random() END, b.coach, b.number
       LIMIT 1
-    ), booking AS (
-      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name)
-      SELECT $2, $1, free.id, $4, $5, $6 FROM free
-      -- Another buyer may be taking the same berth right now. PostgreSQL waits for that sale to finish, and leaves
-      -- ours out if the other one was saved: the database has the last word (I1).
-      ON CONFLICT ON CONSTRAINT no_berth_sold_twice DO NOTHING
+    ), new AS (
+      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
+      SELECT $2, $1, free.id, $4, $5, $6, $7 FROM free
+      -- The key may have a booking already. Or somebody is taking the same berth, or using the same key, right now. Then
+      -- PostgreSQL waits for them, and leaves ours out if theirs was saved: the database has the last word (I1, I3).
+      ON CONFLICT DO NOTHING
       RETURNING *
+    ), booking AS (
+      SELECT * FROM earlier UNION ALL SELECT * FROM new
     )
-    SELECT described.* FROM free LEFT JOIN (${DESCRIBE_BOOKING}) described ON true`,
-  [journey.runId, wanted.train, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName]);
-  const [found] = rows;
-  if (!found) return 'sold_out';
-  return found.id === null ? 'just_sold' : found; // A free berth without a booking: someone was faster.
+    SELECT described.*, EXISTS (SELECT FROM free) AS "sawFreeBerth", EXISTS (
+      SELECT FROM earlier e JOIN berths b ON b.id = e.berth_id
+      WHERE (e.run_id, b.class, e.from_stop, e.to_stop, e.passenger_name) <> ($1, $3, $4, $5, $6)
+    ) AS reused
+    FROM (SELECT) one_row LEFT JOIN (${DESCRIBE_BOOKING}) described ON true`,
+  [journey.runId, wanted.train, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName, key, choice === 'random']);
+  const [row] = rows;
+  if (!row) throw new Error('the query always answers with one row');
+  const { reused, sawFreeBerth, ...booking } = row;
+  if (reused) return 'key_reused';
+  if (booking.id !== null) return booking;
+  return sawFreeBerth ? 'just_sold' : 'sold_out';
 }
 
 export async function findBooking(pool: Pool, id: string): Promise<Booking | undefined> {
@@ -79,14 +107,14 @@ export async function cancelBooking(pool: Pool, id: string): Promise<Booking | u
   return rows[0];
 }
 
-interface Journey {
+export interface Journey {
   runId: number;
   fromStop: number;
   toStop: number;
 }
 
 /** Turns train, date and stations into the numbers that the bookings table uses. */
-async function findJourney(pool: Pool, { train, date, from, to }: NewBooking): Promise<Journey | BookingRefusal> {
+export async function findJourney(pool: Pool, { train, date, from, to }: NewBooking): Promise<Journey | BookingRefusal> {
   const { rows } = await pool.query<{ runId: number; fromStop: number | null; toStop: number | null }>(`
     SELECT r.id AS "runId", f.position AS "fromStop", t.position AS "toStop"
     FROM runs r

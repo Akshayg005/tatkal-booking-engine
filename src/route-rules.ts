@@ -55,12 +55,30 @@ export function requireSchema(route: RouteOptions): void {
       problems.push(`must forbid undeclared fields in its ${part}, and use only SCHEMA_WORDS`);
     }
   }
+  const headers = route.schema?.headers;
+  if (headers !== undefined && !isStrictForHeaders(headers)) {
+    problems.push('must name its headers in small letters, use only SCHEMA_WORDS, and leave out additionalProperties');
+  }
   for (const option of FORBIDDEN_OPTIONS) {
     // Fastify itself adds a HEAD route for every GET route, with an onSend hook that removes the body.
     if (route[option] && !(option === 'onSend' && route.method === 'HEAD')) problems.push(`must not use ${option}`);
   }
 
   if (problems.length > 0) throw new Error(`${methods.join()} ${route.url} ${problems.join('; ')}`);
+}
+
+/**
+ * Every client sends headers that we do not know, so they cannot be refused like unknown fields in a body. Instead, a
+ * route's code sees only the headers that the route declares, and those have been checked.
+ */
+export function hideUndeclaredHeaders(app: FastifyInstance): void {
+  app.addHook('preHandler', (request, _reply, done) => { // Runs after the checks.
+    const schema = request.routeOptions.schema?.headers;
+    const names = isObject(schema) && isObject(schema.properties) ? Object.keys(schema.properties) : [];
+    const { headers } = request;
+    Object.defineProperty(request, 'headers', { value: Object.fromEntries(names.map((name) => [name, headers[name]])) });
+    done();
+  });
 }
 
 /**
@@ -93,6 +111,13 @@ export function refuseUncheckedAnswers(app: FastifyInstance): void {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+/** The same rules as for a body, except that unknown headers are not refused. Node gives us names in small letters. */
+function isStrictForHeaders(schema: unknown): boolean {
+  return isObject(schema) && schema.type === 'object' && schema.additionalProperties === undefined
+    && isStrict({ ...schema, additionalProperties: false })
+    && Object.keys(schema.properties ?? {}).every((name) => name === name.toLowerCase());
 }
 
 /** True if every object, at every level, names all its fields and has additionalProperties: false. */

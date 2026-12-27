@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -87,7 +88,7 @@ test('a cancelled booking stays cancelled, even if our code asks otherwise', asy
   const pool = createPool(DATABASE_URL);
   t.after(() => pool.end());
   const train = await addTrain({ stations: ['A', 'B'], berths: 1 });
-  const booking = await book(pool, { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha' });
+  const booking = await book(pool, { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha' }, randomUUID());
   assert.ok(typeof booking === 'object');
   await cancelBooking(pool, booking.id);
   for (const value of ['NULL', "now() + interval '1 day'"]) {

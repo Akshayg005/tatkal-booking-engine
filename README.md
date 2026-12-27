@@ -3,7 +3,8 @@
 A backend for the Tatkal rush, when far more people than berths arrive at the same moment.
 Built with Node.js, TypeScript and PostgreSQL.
 
-**Status: Gate 1 of 7.** One user at a time can book a berth for part of a journey, read the booking and cancel it.
+**Status: Gate 2 of 7.** Buyers can book a berth for part of a journey at the same moment, repeat a request safely, read the booking
+and cancel it.
 Holds, payments, the waitlist and sign-in come later. No performance has been measured yet. When it is, all load will be
 simulated, on one laptop that also runs the server and the database.
 
@@ -32,15 +33,21 @@ Demo train 99001 runs from NDLS through CNB and PRYJ to DDU on 2030-01-01, with 
 
 ```sh
 curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
+  -H "idempotency-key: 0b4f9c1e-6a53-4f0e-9d1c-2f1f5f0c7a01" \
   -d '{"train":"99001","date":"2030-01-01","class":"SL","from":"NDLS","to":"PRYJ","passengerName":"Asha"}'
 ```
 
 The answer holds the coach, the berth and an `id`. On a fresh start, the berth is S1-1.
 
+The `idempotency-key` is a UUID that the client makes for each booking it wants. Send exactly the same request again: you get the
+same booking, not a second one. After an error of ours (5xx), or no answer at all, always repeat with the same key, because the
+berth may have been sold.
+
 Now book the rest of the journey, from PRYJ to DDU, for someone else:
 
 ```sh
 curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
+  -H "idempotency-key: 7c9e6679-7425-40de-944b-e07fc1f90ae7" \
   -d '{"train":"99001","date":"2030-01-01","class":"SL","from":"PRYJ","to":"DDU","passengerName":"Ravi"}'
 ```
 
