@@ -38,6 +38,11 @@ met, and every other test over HTTP, each payment that was stored had been used 
 Twelfth audit: 2026-12-29, on commit `81bf83a`, step 3 of Gate 3: the worker. It added SEC-029 to SEC-032, and notes at SEC-018 and SEC-026. Checked without a finding:
 the worker follows no redirect, gives up on silent answers and endless headers after 5 s, and does not read endless answers. Its log held no names, booking ids or database password in these tests. When its
 database connection was cut for 7 s, it went on by itself, and within 4 s of the return an overdue hold had ended and a refund had been sent.
+Thirteenth audit: 2026-12-29, on commits `fff3bd2` and `ce98ab6`, in a PostgreSQL container of its own. It re-tested SEC-027 to SEC-032, added SEC-033 and SEC-034, and a note at
+SEC-019 and SEC-020. The rights in the database after `setup.ts` were listed for both users and for everybody: neither user can create anything, delete a row, disable a trigger or change the
+other one's password, and `lock_payment` is the only function of ours that runs as the owner. A changed `search_path` does not fool it, and only `booking_app` may call it.
+Somebody who keeps every payment locked with it stops cancellations of paid bookings, but new payments go through, and the same user could stop more than that with a plain
+`UPDATE bookings SET status = status`. In a Linux container the worker finished its 4 running jobs after SIGTERM and stopped after 2 s, with exit code 0.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -459,6 +464,9 @@ For fixed findings, the location and evidence describe the code as it was before
   - The message itself can still hold a value: `invalid input syntax for type integer: "AUDIT-VALUE"`. The routes refuse such input first.
   - The settings live in `compose.yaml`, so a database that is hosted elsewhere needs them again.
   - The output of `setup.ts` is a separate gap, see SEC-022.
+- **Gate 3, step 3:** 2026-12-29, still fixed for this `compose.yaml`. When setting the passwords failed, neither PostgreSQL's log nor the output of `setup.ts` held one, and passwords with quotes and SQL in
+  them were stored as they are. With PostgreSQL's default setting (`log_min_error_statement=error`), the failed `ALTER ROLE` with the password was in its log again. With `log_statement=ddl`, which some
+  hosted databases use, both passwords were there after every **successful** setup. Before using a hosted database, send a SCRAM hash instead of the password. Then no setting matters.
 
 ### SEC-020: the owner's password is public, and works from inside the app container
 
@@ -479,6 +487,7 @@ For fixed findings, the location and evidence describe the code as it was before
   in the image, so it is a good place for the passwords. `DB_PORT` can move the port, but Docker refused every value that would open it to other machines.
 - **Gate 3, step 2:** 2026-12-29, still open, with the same rating. The payment secret in `compose.yaml` is public as well. Whoever knows it confirms any hold without paying. Before
   deploying it needs a new random value from outside the repository, like the passwords. The check for 16 characters accepts 16 spaces, and would also accept the public value.
+- **Gate 3, step 3:** 2026-12-29, still open, with the same rating. The worker's database password is a third public one. `setup.ts` refuses the same password for both users.
 
 ### SEC-021: a passenger's name may contain invisible characters that change how it reads
 
@@ -619,7 +628,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-027: a few hundred slow senders can fill the server's memory
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/app.ts` line 20, `src/routes/payments.ts` line 35
 - **Evidence:** No route sets a limit for the size of a body, so Fastify's 1 MB applies, although a payment message or a booking needs less than 1 KB. The server keeps an
   unfinished body in memory for up to 10 s, and the signature can be checked only at the end. 250 connections that each sent all but the last bytes of 1 MB raised the
@@ -628,12 +637,13 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Attack:** Someone opens a few hundred connections, sends almost a megabyte on each, and stops. The server runs out of memory and restarts in the middle of the rush, and
   nobody needs a secret for that.
 - **Suggested fix:** Set `bodyLimit` for the whole app to a few kilobytes, such as 4 KB, and add a test that a larger body gets a 413. Limit the number of connections in Gate 4.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, thirteenth audit, fixed. The limit is now 4,096 bytes for every route. 250 senders of 1 MB got a 413, announced or in chunks, and 250 unfinished bodies of
+  4,095 bytes were held. The server's memory went from 91 MB to 126 MB at most, instead of 350. A booking of 4,096 bytes still works, and one of 4,097 gets a 413.
 
 ### SEC-028: a payment can be lost because of how its booking id is written
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/routes/payments.ts` line 17
 - **Evidence:** The format `uuid` also accepts `urn:uuid:` in front of an id. The booking routes stop this with a maximum length, but the payment message has none. A correctly signed
   message with `urn:uuid:<id>` got a 500, because PostgreSQL refused it (`22P02`). Nothing was stored: no payment, no confirmation, no refund. A repeat gets the same. A
@@ -642,11 +652,13 @@ For fixed findings, the location and evidence describe the code as it was before
   refunds it.
 - **Suggested fix:** Give `bookingId` a `maxLength` of 36, as in the booking routes. For a signed `payment.succeeded` that we cannot use, log an error with the payment's number,
   so that somebody can pay it back, and tell the two cases apart in decision 0017.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, thirteenth audit, fixed. Eight kinds of unreadable booking ids (with `urn:uuid:`, in braces, empty, with a zero byte, 3,500 characters, SQL) got a 200. Each payment was
+  stored with one refund, also after a repeat, and an error in the log names the payment. A signed message that cannot be stored at all, such as one with the amount 0, gets a 400 and an error in the
+  log. That payment is not refunded by itself, so somebody has to read the log. Unsigned messages do not cause such an error.
 
 ### SEC-029: refunds and messages do not prove that they come from us
 
-- **Severity:** Low (High once deployed)
+- **Severity:** Low (Medium once deployed; High before the requests were signed)
 - **Status:** open
 - **Location:** `src/jobs.ts` lines 53 to 66, `src/config.ts` line 55
 - **Evidence:** The payment provider must sign what it sends to us, but what the worker sends is not signed. A test program received
@@ -657,24 +669,33 @@ For fixed findings, the location and evidence describe the code as it was before
   everything, and refunds are marked as done that nobody paid.
 - **Suggested fix:** Sign every request as the provider does, with the time and the exact bytes, but with a second secret, so that a message in one direction cannot be used in the other. Let the simulated
   provider refuse the rest. Mark a refund as done only if the answer names its `eventId`. Refuse `http` unless the other program is on the same machine or in the same Compose network.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, thirteenth audit. The worker's part is fixed, and the finding stays open for two things that are left.
+  - Fixed: every request carries a signature over the time and the exact bytes. Another body or a time 301 s ago makes it invalid. A job is done only if the answer is a success and repeats its
+    `eventId`: a welcome page, an empty answer, another id, a list, and the right id with a 500 all failed. Answers over 1,000 bytes, also when compressed, were dropped at once.
+  - Left: whoever receives the requests must check the signature and ignore an `eventId` that it has seen. An old request can be sent again for 5 minutes, and only that check makes it harmless. Nothing receives them yet
+    (step 4).
+  - Left: `http://provider.example/` is still accepted. Anybody on the way can then read the names, and answer with the `eventId` that they just read, and the refund counts as paid. `docs/STATE.md`
+    names it for the time before deploying. A check at the start would be safer.
+  - Nothing checks that `OUTSIDE_SECRET` differs from `PAYMENT_SECRET`: the worker started with the public value of the other one. Today that does no harm. Our own refund request, sent back to
+    `/payments/messages` with the same secret, got a 400. To make it harmless for good, put the direction into the signed bytes, such as `refund.` before the time.
 
 ### SEC-030: a password in OUTSIDE_URL is written to the log, and stops every job
 
 - **Severity:** Low
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/config.ts` line 55, `src/jobs.ts` line 60
 - **Evidence:** The worker starts with `http://user:geheim-password@127.0.0.1:1/`, but `fetch` refuses such an address. So no job can be sent, and each try logs
   `Request cannot be constructed from a URL that includes credentials: http://user:geheim-password@...`. A path without `/` at the end is dropped as well, without a word: `http://host/api` sends to
   `/refunds`.
 - **Attack:** Somebody sets up the provider's address with a password in it, as many services give it. Everyone who may read the log then knows the password, and no refund is paid until somebody notices.
 - **Suggested fix:** Let `readWorkerConfig` refuse an address with a user, password, query or fragment, or a path that does not end in `/`, without repeating the value.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, thirteenth audit, fixed. With a user, password, query or fragment in the address, the real worker stopped at once with exit code 1, and its output did not hold the
+  password. `http://h/api` now leads to `http://h/api/`. Wrong answers, the address, the secret and signatures were not in the log either.
 
 ### SEC-031: the server's database user can make refunds disappear, or stop all jobs
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `migrations/0006-worker.sql` line 9, `src/jobs.ts` lines 39 to 43
 - **Evidence:** The server and the worker log in as the same user, `booking_app`. It cannot change what a job is about, but these all worked:
   - Marking a refund as done that was never sent, and making it open again.
@@ -686,12 +707,13 @@ For fixed findings, the location and evidence describe the code as it was before
   the part that the internet can reach, and it never needs these rights.
 - **Suggested fix:** Give the worker a database user of its own, and only that one `UPDATE` on the outbox. The worker then needs no rights to insert payments or bookings. Add
   `CHECK (attempts BETWEEN 0 AND 1000000)`, let a trigger refuse to reopen a finished job, and refuse a confirmation with a payment that has a refund.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, thirteenth audit, fixed as it was reported. `booking_app` can no longer change any job. The worker's user can, because that is its work, but `attempts` outside 0 to 1,000,000 is
+  refused, a job with 1,000,000 can still be taken, and a finished job cannot be reopened. Using a payment that has a refund is refused, with one way around it, see SEC-034.
 
 ### SEC-032: a message program that hangs also holds up the refunds
 
 - **Severity:** Low
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/jobs.ts` lines 4 and 74 to 91
 - **Evidence:** Messages and refunds share one queue. The worker takes 10 jobs and waits for all of them before it takes more. With 60 messages to a program that never
   answered, and a refund program that was fine, the refund behind them went out after 30.5 s. Every 100 such messages add about 50 s, and each of them comes back at least every 5 minutes, so
@@ -699,6 +721,37 @@ For fixed findings, the location and evidence describe the code as it was before
   made 1,200 refunds, and the confirmation behind them went out 6.6 s later.
 - **Attack:** The message service has a bad hour just after the rush, when hundreds of confirmations wait. Everybody who is owed money waits as well, although the payment provider works.
 - **Suggested fix:** Let messages and refunds each have their own loop, as ending holds has already. Limits on jobs for one booking can wait for Gate 4.
+- **Re-tested:** 2026-12-29, thirteenth audit, fixed. With 60 hanging messages, a refund went out after 0.4 s instead of 30 s, and the other way round it was the same. With 600 refunds waiting, a message went
+  out after 0.4 s. A program that hangs still slows its own kind down to about 4 jobs in 5 s.
+
+### SEC-033: a paid booking can be cancelled in the database without a refund, and the worker's user can do it to every booking
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `migrations/0008-worker-user.sql` lines 10 and 46 to 89
+- **Evidence:** Decision 0011 says that the worker's user can end holds and work through the jobs, and nothing else, because both users share the right to change a status and a hold can only expire
+  when it is over. But that right covers more than `expired`. Logged in as `booking_worker`, `UPDATE bookings SET status = 'cancelled'` worked on a paid booking and on a hold that was still
+  running. The berth was free again, no refund and no message were written, and cancelling through the API afterwards wrote none either. `booking_app` can do the same. Our own code always
+  writes the refund, so this needs SQL access. The other steps were refused: the worker's user could not confirm, or expire a hold too early.
+- **Attack:** Someone who takes over the worker, which the internet cannot reach, cancels every booking of a train with one statement. All berths are free again, and those who paid have neither a ticket nor
+  their money.
+- **Suggested fix:** Let the trigger refuse every step but `expired` for `booking_worker`. For both users, let the database write the refund itself when a paid booking is cancelled, or refuse at the end of
+  the statement if there is none, as I6 promises. Correct the sentence in 0011.
+- **Re-tested:** not yet
+
+### SEC-034: a payment can still be both used and refunded, in a transaction with an older view
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `migrations/0008-worker-user.sql` lines 31, 32, 39 and 80
+- **Evidence:** Using and refunding a payment lock it first, and then look at what the other one did. That works in the normal mode of PostgreSQL (`READ COMMITTED`): in both orders the second one was refused. But
+  `booking_app` may choose the mode. In `REPEATABLE READ` and in `SERIALIZABLE`, the look shows the time when the transaction began, and a lock alone does not cause an error there. In both modes and both orders, both
+  steps were saved: one booking confirmed, and one refund for the same payment. It also worked after the worker had noted the refund as paid. If the booking is confirmed before the refund is sent, the
+  worker's second look still stops the refund. Our own code never chooses a mode, and 60 rounds of payments and cancellations at the same moment through it were all right.
+- **Attack:** Someone who can run SQL as the server pays for their hold, and stores that payment and a refund for it themselves, before the provider's message arrives. Once the money is back, they confirm the hold with
+  the same payment from an older transaction, and have the ticket and the money.
+- **Suggested fix:** Keep the outcome in one place that both steps must change, such as a column `outcome` in `payments` that a function sets from empty to `used` or `refunded` with an `UPDATE`. PostgreSQL
+  then refuses the second one in every mode. Or let both triggers refuse any mode but `read committed` (`current_setting('transaction_isolation')`). Neither was tested.
 - **Re-tested:** not yet
 
 <!-- Format for each finding:

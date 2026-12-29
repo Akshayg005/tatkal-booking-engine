@@ -47,3 +47,7 @@ metadata:
 - The format `uuid` of ajv-formats also accepts `urn:uuid:` in front, which PostgreSQL refuses. Try it on every new id field.
 - To test a lost database without stopping a container, put a small TCP proxy on 127.0.0.1 between the program and PostgreSQL, and cut that.
 - On Windows, `child.kill('SIGTERM')` ends a Node program at once, so a clean stop of the worker can only be tested in a container.
+- Test every rule that locks a row and then looks also in REPEATABLE READ and SERIALIZABLE: the database user may choose the mode, and the look may be old.
+- Settings on PostgreSQL's command line (as in compose.yaml) win over ALTER SYSTEM. To try another value, set it on the role.
+- `LIKE '%word%'` on pg_stat_activity finds the query itself. Leave out pg_backend_pid().
+- To test signals to the worker, fork it inside a node container that shares the network of an own PostgreSQL container.
