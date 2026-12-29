@@ -41,7 +41,7 @@ flowchart LR
 | The rules that a hold ends exactly once, and that a payment is never both used and refunded | The newest version is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
 | Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns are in [0006-worker.sql](../migrations/0006-worker.sql), and its database user is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
-| Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql) |
+| Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql). At the end it runs `ANALYZE`, so that PostgreSQL knows how large the tables are. Whoever loads more trains must do that too |
 | Connections to the database | [db.ts](../src/db.ts) |
 | PostgreSQL, and how everything starts | [compose.yaml](../compose.yaml), [Dockerfile](../Dockerfile) |
 | The port of the database on this machine | `DB_PORT` in an optional `.env`, read by compose.yaml and by [database-server.ts](../tests/database-server.ts) |

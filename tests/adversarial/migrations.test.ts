@@ -131,9 +131,24 @@ test('a setup whose file fails names the file and says what PostgreSQL refused',
   assert.match(output, /42P07/); // The table already exists.
 });
 
-async function runSetup(url: string): Promise<{ code: unknown; output: string }> {
+// PostgreSQL would count by itself as well, but up to a minute later. Until then it takes every train for a tiny one.
+test('after the setup, PostgreSQL knows how large the tables are, so that finding a berth is fast from the first buyer on', async (t) => {
+  const { names } = await setUp(t, {});
+  const name = names[0] ?? '';
+  const { code, output } = await runSetup(withDatabase(name), { DEMO_DATA: 'yes' });
+  assert.equal(code, 0, output);
+  const client = new Client({ connectionString: withDatabase(name) });
+  await client.connect();
+  const { rows: uncounted } = await client.query("SELECT relname FROM pg_class WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace AND reltuples < 0");
+  const { rows: [berths] } = await client.query<{ known: number }>("SELECT reltuples::integer AS known FROM pg_class WHERE oid = 'berths'::regclass");
+  await client.end();
+  assert.deepEqual(uncounted, []);
+  assert.deepEqual(berths, { known: 136 }); // Of the demo train.
+});
+
+async function runSetup(url: string, more: object = {}): Promise<{ code: unknown; output: string }> {
   const child = spawn(process.execPath, [fileURLToPath(new URL('../../src/setup.ts', import.meta.url))], {
-    env: { ...process.env, OWNER_DATABASE_URL: url, APP_DATABASE_PASSWORD: PASSWORDS.booking_app, WORKER_DATABASE_PASSWORD: PASSWORDS.booking_worker },
+    env: { ...process.env, OWNER_DATABASE_URL: url, APP_DATABASE_PASSWORD: PASSWORDS.booking_app, WORKER_DATABASE_PASSWORD: PASSWORDS.booking_worker, ...more },
   });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk: Buffer) => { output += chunk.toString(); });

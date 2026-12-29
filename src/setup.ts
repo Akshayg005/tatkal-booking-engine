@@ -11,7 +11,11 @@ const { ownerDatabaseUrl, passwords, demoData } = readSetupConfig(process.env);
 try {
   const applied = await migrate(ownerDatabaseUrl, passwords);
   console.log(applied.length > 0 ? `applied ${applied.join(', ')}` : 'the tables are already up to date');
-  if (demoData) await addDemoTrain();
+  await asOwner(async (client) => {
+    if (demoData) await addDemoTrain(client);
+    // Counts the rows. Without this, PostgreSQL takes every train for a tiny one, and with 390 of 400 berths sold a search took ten times as long.
+    await client.query('ANALYZE');
+  });
 } catch (error) {
   // Node would print the whole error, and PostgreSQL's errors can hold a passenger's data.
   console.error('setup failed', logSerializers.err(error));
@@ -19,13 +23,17 @@ try {
   process.exitCode = 1;
 }
 
-async function addDemoTrain(): Promise<void> {
+async function asOwner(work: (client: Client) => Promise<void>): Promise<void> {
   const client = new Client({ connectionString: ownerDatabaseUrl });
   await client.connect();
   try {
-    await client.query(await readFile(path.join(import.meta.dirname, '../demo/demo-train.sql'), 'utf8'));
+    await work(client);
   } finally {
     await client.end();
   }
+}
+
+async function addDemoTrain(client: Client): Promise<void> {
+  await client.query(await readFile(path.join(import.meta.dirname, '../demo/demo-train.sql'), 'utf8'));
   console.log('the demo train is ready');
 }

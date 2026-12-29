@@ -39,7 +39,8 @@
   whoever loses the key cannot find or cancel the booking (SEC-013). Sign-in (Gate 6) should list a user's own bookings.
 - **Gate 4, races:** "rule and retry" and the lock on one berth race again in the big rush, through the whole server (0013).
 - **Gate 4, finding a berth:** on a nearly full train the search looks at every sold berth first. In the query plan demo, on a train
-  with 720 berths, that was 719 of them.
+  with 720 berths, that was 719 of them. It is about ten times slower still while PostgreSQL does not know how large the tables are. The setup step
+  tells it (`ANALYZE`), and whatever loads trains or a large number of bookings later must do the same.
 - **Gate 4, one stuck sale:** everybody tries the first free berth first. If a sale of it hangs for more than 2 seconds, all of them get a
   500, although other berths are free. A shorter limit for waiting (`lock_timeout`) and then another berth would help. The test exists, as a "todo".
 - **Gate 4, long waits:** before the answer `just_sold`, the server looks for the key once more. If every connection is busy, that look
