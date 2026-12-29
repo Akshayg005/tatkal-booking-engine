@@ -28,6 +28,9 @@ notes at SEC-003, SEC-015, SEC-017, SEC-018 and SEC-020 say what Gate 2 changes 
 `DB_PORT` setting and the benchmark were checked without a finding of their own.
 Ninth audit: 2026-12-29, on commit `33c7870`, the fixes for repeated requests. It re-tested SEC-013, SEC-024 and SEC-025, and checked the hidden headers,
 the README and the new benchmark step in CI, without a new finding.
+Tenth audit: 2026-12-29, on commit `63796b2`, step 1 of Gate 3: holds with a price and a deadline. It added SEC-026, and a note at SEC-018. As `booking_app`,
+no step could be skipped, no ended booking came back, and no saved price or deadline could be changed. Old bookings kept all their data. `HOLD_SECONDS` and the new
+fields in the answers were checked without a finding. While migration 0004 is new and the old server still runs, its bookings and cancellations fail, and sell nothing.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -407,6 +410,13 @@ For fixed findings, the location and evidence describe the code as it was before
   cancelled bookings and names are kept, and let a separate job with its own database user remove them.
 - **Gate 2:** 2026-12-29, still open. A key per booking limits nothing: one client with one connection again took all 136 berths, in 2.6 s on a busy laptop.
   The job that will remove old names must keep the row and its key. If the row goes, a late repeat books again.
+- **Gate 3, step 1:** 2026-12-29, still open, with the same ratings. A hold costs nothing, so taking a whole train is still free. One client held all 136 berths
+  in 1.3 s.
+  - Until step 3 it is worse than before. After the deadline, cancelling all 136 holds answered 200 with `expired` and freed none, so both classes stayed
+    `sold_out`. Only somebody with access to the database can free them. Do not deploy a version without the worker.
+  - The worker will not solve it. With holds of 4 s, one client cancelled its holds shortly before the deadline and took them again, for 12 s. A rival
+    who asked 361 times in that time got 36 berths, only in the short gaps. With holds of 5 minutes, 136 berths need only about one request a second, by calculation. A rate limit will not notice that, so the limit on active holds
+    per user is the one that matters. It should count holds that are over but not yet ended.
 
 ### SEC-019: the database's own log holds a password and personal data
 
@@ -555,6 +565,26 @@ For fixed findings, the location and evidence describe the code as it was before
     capital letters count as the same key.
   - Still there: `00000000-0000-4000-8000-000000000001` is accepted, because the server cannot see whether a key is random. A second client with the key and
     the details still got the id and cancelled the booking. Wrong guesses still cost nothing: 247 in 5 s over one connection. Keys are not in the server's log.
+
+### SEC-026: the database accepts any price and any deadline for a new hold, and a confirmation without a payment
+
+- **Severity:** Low (Medium once deployed with payments)
+- **Status:** open
+- **Location:** `migrations/0004-holds.sql` lines 38 to 43, 54 and 64
+- **Evidence:** The trigger only checks that a new hold has a price and a deadline, not what they are. Logged in as `booking_app`, these all worked:
+  - A hold for 1 paisa instead of 45,000, and holds that end in the year 2999 or never (`infinity`).
+  - `UPDATE bookings SET status = 'confirmed'` on a hold that nobody paid for. This is expected until step 2 of Gate 3 adds payments.
+  - Cancelling with an invented time, 1970.
+  - Confirming a hold 3 s **after** its deadline, when the API already called it `expired`. The trigger uses `now()`, which stays at the start of the transaction, and
+    nothing limits how long a transaction of `booking_app` may stay open.
+
+  The API itself does none of this. It works out the price and deadline in the database, and refuses a body with a price, a deadline or a status.
+- **Attack:** Someone who can run SQL as the server, through a mistake in our code or the public password (SEC-020), holds berths for 1 paisa and for ever, or confirms
+  them without paying. The database is meant to be the second wall behind our code, and here it would not stop them.
+- **Suggested fix:** Let the trigger look up the price in `fares`, refuse a deadline more than an hour away, and set the time of a cancellation itself. In step 2, let the
+  database refuse a confirmation without a stored payment of the right amount, except for bookings from before Gate 3. Keep the payment's transaction short, and give `booking_app` an
+  `idle_in_transaction_session_timeout`.
+- **Re-tested:** not yet
 
 <!-- Format for each finding:
 

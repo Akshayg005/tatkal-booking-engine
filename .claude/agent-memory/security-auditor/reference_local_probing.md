@@ -41,3 +41,5 @@ metadata:
 - Commits can land during an audit. Compare HEAD and the times of the files in src before and after the tests, and say which commit the tests ran on.
 - A refusal for a key that has a booking at the end is not a bug by itself: the other copy may have booked later. Record when each look began and
   when the twin was saved. Saves of 0.3 s with a few free berths cause many lost races; crowding alone rarely does.
+- `now()` stays at the start of a transaction. Test every deadline rule with a transaction that was opened before the deadline and used after it.
+- When another agent edits the working tree, audit a frozen copy of the commit, and load its src and migrations through one path setting.
