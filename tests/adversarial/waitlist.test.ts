@@ -35,6 +35,13 @@ async function ask(pool: Pool, train: string, from: string, to: string, waitlist
   return result;
 }
 
+/** How often PostgreSQL has looked into the index with the people in line. */
+async function countLooks(): Promise<number> {
+  const { rows: [index] } = await asOwner((owner) => owner.query<{ looks: number }>(
+    "SELECT idx_scan::integer AS looks FROM pg_stat_user_indexes WHERE indexrelname = 'people_in_line'"), DATABASE);
+  return index?.looks ?? 0;
+}
+
 test('whoever wants to wait gets the berth that became free while they waited for their turn, also if that took a second', async (t) => {
   const pool = openPool(t);
   const train = await addTrain({ stations: ['A', 'B'], berths: 1 }, DATABASE);
@@ -70,12 +77,11 @@ test('I2, I4: a hundred holds that are over are ended, however long the line is'
     await owner.query('SET session_replication_role = replica'); // Only so that the time can pass.
     await owner.query("UPDATE bookings SET hold_expires_at = now() - interval '1 second' WHERE train_number = $1 AND from_stop = 0 AND status = 'held'", [train]);
   }, DATABASE);
+  const before = await countLooks();
   await expireHolds(worker);
   const { rowCount } = await pool.query("SELECT FROM bookings WHERE train_number = $1 AND status = 'expired'", [train]);
   assert.equal(rowCount, 100);
-  await worker.query('SELECT pg_stat_force_next_flush()'); // Now PostgreSQL adds what this connection did to its counts.
-  await until('the count of looks into the index', async () => {
-    const { rows: [looks] } = await asOwner((owner) => owner.query<{ used: boolean }>("SELECT idx_scan > 0 AS used FROM pg_stat_user_indexes WHERE indexrelname = 'people_in_line'"), DATABASE);
-    return looks?.used === true; // Without the index, every look reads the whole table.
-  });
+  // Now PostgreSQL adds what this connection did to its counts. This function is in version 18, but so far only the documentation of the next version has it.
+  await worker.query('SELECT pg_stat_force_next_flush()');
+  await until('the count of looks into the index', async () => await countLooks() > before); // Without the index, every look reads the whole table.
 });

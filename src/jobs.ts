@@ -40,7 +40,10 @@ export async function expireHolds(pool: Pool, resting: Resting = new Map(), log?
     SELECT run_id AS run, class, run_id || ' ' || class AS line FROM bookings
     WHERE status = 'held' AND hold_expires_at <= now() AND run_id || ' ' || class <> ALL ($1)
     ORDER BY run_id || ' ' || class = ANY ($2), hold_expires_at LIMIT 1`, [asleep, [...resting.keys()]]); // First those that have not failed.
-  if (!next) return { ended: 0, more: false };
+  if (!next) { // So the classes whose rest is over have nothing left to end. The other worker ended their holds, or the buyers paid.
+    for (const line of resting.keys()) if (!asleep.includes(line)) resting.delete(line);
+    return { ended: 0, more: false };
+  }
   let ended = 0;
   try {
     const { rowCount } = await pool.query(`

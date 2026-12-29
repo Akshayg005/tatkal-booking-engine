@@ -63,7 +63,7 @@
 - **Before deploying:** set `ALLOWED_HOSTS` to the real names, because without it the server answers only on its own machine. The simulated provider confirms any booking for whoever can reach port 4000, so it must not go along. The database
   passwords and the secrets are public in compose.yaml (SEC-020). The setup step sends new passwords to PostgreSQL as they are.
   For a hosted database it should send a SCRAM hash instead (SEC-019, Gate 6). And nothing decides yet how long passengers' names
-  are kept (SEC-018).
+  are kept (SEC-018). A job that removes old runs must leave their rows in `lines` alone until nobody can book the run any more (0020).
 - **Numbers in requests:** nothing converts text from an address into a number, so ids and dates are text (0010). Give every number
   in a body a maximum, because JSON rounds huge ones.
 - **Gate 4, health under load:** `/health` shares the pool with bookings, so it reports the database as down when the pool is

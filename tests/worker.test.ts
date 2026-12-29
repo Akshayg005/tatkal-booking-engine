@@ -191,6 +191,24 @@ test('I2: classes whose holds cannot be ended never hold up the other trains, an
   }
 });
 
+test('a class whose holds were ended by somebody else is as good as new after its rest', async (t) => {
+  const { worker, hold } = await setUp(t);
+  const { id } = await hold(0);
+  const resting: Resting = new Map();
+  await asOwner(async (rival) => {
+    await rival.query('BEGIN');
+    await rival.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [id]);
+    assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: true });
+    await rival.query('ROLLBACK');
+  }, DATABASE);
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: true }); // The other worker, which has a list of its own.
+  assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: false });
+  assert.equal(resting.size, 1); // It still rests, so nobody has looked whether there is something left to end.
+  for (const each of resting.values()) each.until = 0;
+  assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: false });
+  assert.equal(resting.size, 0);
+});
+
 test('a class that keeps failing rests longer and longer, up to a minute, and is as good as new once it works', async (t) => {
   const { worker, hold } = await setUp(t);
   const { id } = await hold(0);

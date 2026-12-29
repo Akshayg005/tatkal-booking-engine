@@ -29,7 +29,11 @@ class, could have used it.** New buyers come after everybody who is waiting.
 - **One at a time.** Joining and freeing take turns, with a lock for each train run and class. Otherwise somebody could join just
   after the worker looked at an empty queue, and wait while a berth is free. The lock is a statement of its own, because a statement
   sees only what was saved before it started: the look must start after the wait. Ordinary buyers do not take this lock.
-  It is a row that only the owner of the tables may lock, so nobody can keep it beyond a transaction.
+  It is a row in the table `lines` that only the owner of the tables may lock, so nobody can keep it beyond a transaction. Rows of `lines` must never be
+  deleted while their run can still be booked: a turn that is taken at that very moment would lock nothing.
+  The comments in the migrations 0008 and 0010 say that the function with the look must not be in `LANGUAGE sql`. That is too strict: it must only not
+  be `STABLE`, because every statement of a `VOLATILE` function sees what was saved before it, in `LANGUAGE sql` too
+  ([docs](https://www.postgresql.org/docs/18/xfunc-volatility.html)). Applied migrations are not edited, so the correction is here.
 - **The length of the line does not matter.** The search asks an index for the first person of every journey that the train offers (190 with 20 stops), and takes the
   earliest of those who fit. Reading the line from the front took too long: with thousands in line, ending 100 holds passed the limit of 2 seconds.
 - **The database does both by itself,** in triggers, so it does not matter whether the server cancels or the worker expires. Giving out the berth runs
