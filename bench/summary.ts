@@ -1,0 +1,57 @@
+// Turns what the people of the rush saw into numbers.
+import type { Report, Sent } from './people.ts';
+
+const LATE = 50; // Milliseconds.
+
+/** The value that this share (in %) of the values does not exceed. 0 is the lowest, 100 the highest. */
+export function percentile(values: number[], share: number): number {
+  const sorted = Float64Array.from(values).sort();
+  return sorted[Math.max(0, Math.ceil(sorted.length * share / 100) - 1)] ?? NaN;
+}
+
+export interface Times { count: number; p50: number; p95: number; p99: number; highest: number }
+export const timesOf = (values: number[]): Times => ({
+  count: values.length, p50: percentile(values, 50), p95: percentile(values, 95), p99: percentile(values, 99), highest: percentile(values, 100),
+});
+
+export interface Summary {
+  requests: number;
+  /** For each kind of answer by itself. Quick refusals would otherwise make the slow successes look good. */
+  kinds: ({ what: Sent['what']; kind: string } & Times)[];
+  /** Hold requests that got what they asked for: a berth, or a clear "sold out". */
+  served: Times;
+  ended: Record<string, number>; // How the visits ended.
+  /** From arrival to final answer, only for those who got one. */
+  visits: Times;
+  lateShare: number; // The share of requests that the tool sent more than 50 ms late.
+  late: Times;
+  counts: boolean; // False if the tool was too late to believe the numbers.
+  /** For each second of the run. */
+  seconds: { second: number; sent: number; served: number; refused: number; failed: number; p99: number }[];
+}
+
+export function summarize(reports: Report[], secondsPerRow: number): Summary {
+  const sent = reports.flatMap((report) => report.sent);
+  const visits = reports.flatMap((report) => report.visits);
+  const groups = Map.groupBy(sent, ({ what, kind }) => `${what} ${kind}`);
+  const isServed = ({ what, kind }: Sent) => what === 'hold' && (kind === '201' || kind === '409 sold_out');
+  const isRefused = ({ kind }: Sent) => kind === '503 busy' || kind === '409 just_sold';
+  const lateShare = sent.filter(({ late }) => late > LATE).length / sent.length;
+  const rows = Map.groupBy(sent.filter(({ what }) => what === 'hold'), ({ at }) => Math.floor(at / 1_000 / secondsPerRow));
+  return {
+    requests: sent.length,
+    kinds: [...groups.values()].map((group) => ({ what: group[0]?.what ?? 'hold', kind: group[0]?.kind ?? '', ...timesOf(group.map(({ took }) => took)) }))
+      .sort((a, b) => a.what.localeCompare(b.what) || b.count - a.count),
+    served: timesOf(sent.filter(isServed).map(({ took }) => took)),
+    ended: Object.fromEntries([...Map.groupBy(visits, ({ ended }) => ended)].map(([ended, group]) => [ended, group.length])),
+    visits: timesOf(visits.filter(({ ended }) => ended !== 'no final answer').map(({ took }) => took)),
+    lateShare,
+    late: timesOf(sent.map(({ late }) => late)),
+    counts: lateShare <= 0.01,
+    seconds: [...rows].sort(([a], [b]) => a - b).map(([row, group]) => {
+      const served = group.filter(isServed);
+      const refused = group.filter(isRefused).length;
+      return { second: row * secondsPerRow, sent: group.length, served: served.length, refused, failed: group.length - served.length - refused, p99: percentile(served.map(({ took }) => took), 99) };
+    }),
+  };
+}

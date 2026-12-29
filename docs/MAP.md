@@ -16,7 +16,10 @@ whoever gets none in time hears a clear "busy" ([0024](decisions/0024-one-proces
 
 - **A waiting room in front of holds:** everybody gets a number, and the server lets in as many per second as the database can handle ([0022](decisions/0022-waiting-room.md)).
 - **A small memory** for the timetable and for "sold out", never for a free berth ([0023](decisions/0023-what-is-cached.md)).
-- **A load tool** that plays the users, and the measurements: first without the waiting room, then with it ([0021](decisions/0021-own-load-tool.md)).
+- **The measurements:** first without the waiting room, then with it.
+
+The load tool ([0021](decisions/0021-own-load-tool.md)) is built: [rush.ts](../bench/rush.ts) starts the service and the crowd in containers of their own, [people.ts](../bench/people.ts) plays the
+people, and [summary.ts](../bench/summary.ts) turns what they saw into numbers. [people.test.ts](../tests/people.test.ts) tries it against servers whose delays we know.
 
 ## Components
 

@@ -22,10 +22,13 @@ the very delays we look for. And it must play whole users: wait their turn, ask 
 
 ## Decision
 
-Our own, `bench/rush.ts`. A user who waits is one small object and one timer, so 100,000 of them fit into one process.
+Our own, `npm run rush`. A user who waits is one small object and one timer, so 100,000 of them fit into one process.
 
 - **Times count from the plan.** An answer time starts when the request should have been sent, not when it was. The tool also reports how late it
   was itself. If more than 1 in 100 requests was sent more than 50 ms late, the run does not count, because then the tool was the bottleneck.
+- **Every run can be repeated.** A seed decides who comes when, who wants which journey, and who pays, cancels or does nothing. Only the server's answers differ. Each result carries its
+  conditions: commit, limits, pools, number of people and seed.
+- **Every kind of answer is counted by itself,** also time-outs and refused connections, with its own times. Quick refusals would otherwise make the slow successes look good.
 - **It is tested against a server with known delays:** a fixed delay must come out as that delay, and one that stops answering for a second must show up as a second
   in the slowest answers. What it could not send in time is counted.
 - **The arrivals:** a third of the users in the first ten seconds (about 3,333 per second), and the others evenly over the rest of the minute (about 1,333 per second). For the saturation curve, a
@@ -37,7 +40,7 @@ Our own, `bench/rush.ts`. A user who waits is one small object and one timer, so
   their arrival to their final answer, which is what they feel.
 - **At the end, the same check as in the chaos run** looks for violations in the database.
 
-**What it does not show.** The users share some hundred connections that stay open. Real users would each open their own, over slow and lossy networks.
+**What it does not show.** A connection is used again by the next user, and a new one is opened only if none is free. Real users would each open their own, over slow and lossy networks.
 And the tool takes processor time that the server could use.
 
 ## Akshay's reasoning

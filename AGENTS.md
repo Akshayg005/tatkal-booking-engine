@@ -50,5 +50,6 @@ Truth: docs/SPEC.md, docs/decisions/, docs/VERSIONS.md, docs/MAP.md.
 - Lint: `npm run lint`
 - Typecheck: `npm run typecheck`
 - Bench: `npm run bench` (about 6 minutes; close other programs first)
+- Rush: `npm run rush` (100,000 people; close other programs first), or `npm run rush -- --short` for daily work
 - Chaos: `npm run chaos` (about a minute and a half; needs Docker running and the PostgreSQL image. It starts its own database
   container and removes it again, so it never touches the one from compose.yaml)

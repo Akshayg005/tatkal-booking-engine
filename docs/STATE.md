@@ -33,7 +33,8 @@
   The security audit and the adversary have finished with it. The fixes for SEC-040 and SEC-041 still need their re-test. The demos are ready.
 - Gate 4, built so far: database connections of their own for sales, other requests of buyers, payments and `/health` (SEC-003), `503` with `busy` instead of an error 500 when
   none is free, and a sale that is stuck no longer holds up other buyers.
-  Next: the load tool, a rush without a waiting room, the waiting room, and then only what the profile shows.
+  The load tool `npm run rush` plays the crowd, and its own tests check it against servers with known delays.
+  Next: a rush without a waiting room, the waiting room, and then only what the profile shows.
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates

@@ -1,0 +1,166 @@
+// The people of the opening rush (0021). They come at planned times, whether or not the server keeps up, so its delays cannot hide themselves.
+import { createHash } from 'node:crypto';
+import http from 'node:http';
+import { signMessage } from '../src/payment-signature.ts';
+
+/** Everything about one person is decided before the run, by the seed, so the same run can be made again. */
+export interface Person {
+  arrival: number; // Milliseconds after the start.
+  key: string;
+  from: string;
+  to: string;
+  /** What they do with a berth, and after how many pauses. */
+  then: 'pay' | 'cancel' | 'leave';
+  after: number;
+  random: () => number; // For how long they wait before they try again.
+}
+
+export interface Crowd {
+  people: number;
+  seconds: number;
+  /** "rush": a third of them come in the first sixth of the time. "steady": evenly. */
+  shape: 'rush' | 'steady';
+  seed: number;
+  stations: string[];
+}
+
+/** The same numbers from 0 to 1 for the same seed (the generator "mulberry32"). */
+export function randomFrom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+/** The person with this number. Several programs can share a crowd, and each makes only its own part. */
+export function makePerson({ people, seconds, shape, seed, stations }: Crowd, number: number): Person {
+  const hash = createHash('sha256').update(`${seed} ${number}`).digest();
+  const random = randomFrom(hash.readUInt32LE(16));
+  const early = shape === 'rush' && number < people / 3;
+  const [begin, length] = shape === 'steady' ? [0, seconds] : early ? [0, seconds / 6] : [seconds / 6, seconds * 5 / 6];
+  const from = Math.floor(random() * (stations.length - 1));
+  const to = from + 1 + Math.floor(random() * (stations.length - 1 - from));
+  const hex = hash.toString('hex');
+  const fate = random();
+  const then = fate < 0.7 ? 'pay' : fate < 0.8 ? 'cancel' : 'leave';
+  return {
+    arrival: (begin + random() * length) * 1_000,
+    key: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`,
+    from: stations[from] ?? '', to: stations[to] ?? '', then, after: 2 + random() * 8, random,
+  };
+}
+
+export interface Plan {
+  server: string;
+  startAt: number; // On the clock of the machine, so that several programs start together.
+  crowd: Crowd;
+  part: number; // This program plays every person whose number divided by "parts" leaves this rest.
+  parts: number;
+  train: string;
+  date: string;
+  paymentSecret: string;
+  patience: number; // Milliseconds after which somebody without a final answer gives up.
+  timeout: number; // Milliseconds until a request counts as unanswered.
+  pause: number; // Milliseconds before the first new try. Short only in tests.
+  connections: number;
+}
+
+/** One line for each request. Times are in milliseconds, and count from when the request should have been sent. */
+export interface Sent { what: 'hold' | 'pay' | 'cancel'; at: number; late: number; kind: string; took: number }
+/** One line for each person. */
+export interface Visit { number: number; ended: 'held' | 'sold out' | 'refused' | 'no final answer'; took: number; tries: number; booking?: string }
+/** "asked" is counted when a request is made, and "sent" is written when it ends, so they show whether one was lost. */
+export interface Report { asked: number; sent: Sent[]; visits: Visit[] }
+
+interface Answer { kind: string; body: { id?: string; farePaise?: number; error?: string } }
+
+const round = (milliseconds: number) => Math.round(milliseconds * 10) / 10;
+
+/** Plays this program's part of the crowd. It always ends: nobody waits longer than their patience, and no request longer than its time limit. */
+export async function play(plan: Plan): Promise<Report> {
+  const { hostname, port } = new URL(plan.server);
+  const agent = new http.Agent({ keepAlive: true, maxSockets: plan.connections });
+  const zero = performance.now() + plan.startAt - Date.now();
+  const now = () => performance.now() - zero;
+  const until = (at: number) => new Promise<void>((resolve) => { setTimeout(resolve, Math.max(0, at - now())); });
+  const report: Report = { asked: 0, sent: [], visits: [] };
+
+  const send = (what: Sent['what'], at: number, path: string, headers: Record<string, string>, body?: string) => new Promise<Answer>((resolve) => {
+    report.asked += 1;
+    let late: number | undefined;
+    let open = true;
+    const finish = (kind: string, answer: Answer['body'] = {}) => {
+      if (!open) return;
+      open = false;
+      clearTimeout(limit);
+      report.sent.push({ what, at: round(at), late: round(late ?? now() - at), kind, took: round(now() - at) });
+      resolve({ kind, body: answer });
+    };
+    const request = http.request({ agent, hostname, port, path, method: 'POST', headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }) } });
+    const limit = setTimeout(() => {
+      finish(late === undefined ? 'never sent' : 'timeout'); // Never sent: all our connections were busy the whole time.
+      request.destroy();
+    }, at + plan.timeout - now());
+    // It has a connection from here on. If that must still be opened, the server makes it wait, not we.
+    request.once('socket', () => { late = now() - at; });
+    request.on('error', (error: NodeJS.ErrnoException) => finish(error.code === 'ECONNREFUSED' ? 'refused' : 'cut off'));
+    request.once('response', (response) => {
+      let text = '';
+      response.setEncoding('utf8').on('data', (chunk: string) => { text += chunk; });
+      response.once('end', () => {
+        const answer = readJson(text);
+        finish(response.statusCode === 201 || response.statusCode === 200 ? String(response.statusCode) : `${response.statusCode} ${answer.error ?? ''}`.trim(), answer);
+      });
+      response.once('close', () => finish('cut off')); // Without an end.
+    });
+    request.end(body);
+  });
+
+  /** Sends it again and again with growing pauses, as a careful program does. Returns undefined if their patience ends first. */
+  const insist = async (person: Person, first: number, isFinal: (kind: string) => boolean, ask: (at: number) => Promise<Answer>) => {
+    let at = first;
+    for (let tries = 1, troubles = 0; ; tries += 1) {
+      await until(at);
+      const answer = await ask(at);
+      if (isFinal(answer.kind)) return { answer, tries };
+      // Somebody was faster: again very soon. Any trouble: after about one pause, then two, up to eight.
+      const pause = plan.pause * (answer.kind === '409 just_sold' ? 0.1 + person.random() * 0.4 : Math.min(2 ** troubles++, 8) * (1 + person.random() / 2));
+      at = now() + pause;
+      if (at > first + plan.patience) return { answer: undefined, tries };
+    }
+  };
+
+  const visit = async (number: number) => {
+    const person = makePerson(plan.crowd, number);
+    const wish = JSON.stringify({ train: plan.train, date: plan.date, class: 'SL', from: person.from, to: person.to, passengerName: 'Asha' });
+    const { answer, tries } = await insist(person, person.arrival, (kind) => /^(201|409 sold_out|4(?!0[89]|29)\d\d\b.*)$/.test(kind),
+      (at) => send('hold', at, '/bookings', { 'idempotency-key': person.key }, wish));
+    const ended = !answer ? 'no final answer' : answer.kind === '201' ? 'held' : answer.kind === '409 sold_out' ? 'sold out' : 'refused';
+    const { id, farePaise } = answer?.body ?? {};
+    report.visits.push({ number, ended, took: round(now() - person.arrival), tries, ...(ended === 'held' && { booking: id }) });
+    if (ended !== 'held' || person.then === 'leave') return;
+    const next = now() + person.after * plan.pause;
+    const isDone = (kind: string) => /^(200|4)/.test(kind);
+    if (person.then === 'cancel') await insist(person, next, isDone, (at) => send('cancel', at, `/bookings/${id}/cancel`, {}));
+    else await insist(person, next, isDone, (at) => { // The payment provider tells the server.
+      const message = JSON.stringify({ type: 'payment.succeeded', paymentId: `rush-${number}`, bookingId: id, amountPaise: farePaise });
+      return send('pay', at, '/payments/messages', { 'payment-signature': signMessage('payment', plan.paymentSecret, message) }, message);
+    });
+  };
+
+  const numbers = Array.from({ length: plan.crowd.people }, (_, number) => number).filter((number) => number % plan.parts === plan.part);
+  await Promise.all(numbers.map(visit));
+  agent.destroy();
+  return report;
+}
+
+function readJson(text: string): Answer['body'] {
+  try {
+    return JSON.parse(text) as Answer['body'];
+  } catch {
+    return {};
+  }
+}
