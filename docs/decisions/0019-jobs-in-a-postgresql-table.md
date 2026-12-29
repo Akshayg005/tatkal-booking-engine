@@ -22,13 +22,15 @@ Our own table. The jobs are in the outbox already, so a queue would only be a se
 
 - **Taking a job** moves its next try into the future, in one statement (`FOR UPDATE SKIP LOCKED`). Two workers never take the same
   one at the same moment, and no transaction stays open while we wait for the other program. We wait for it 5 seconds at most, and a job
-  that was taken is not handed out again for 10. So the jobs of one round are sent at once, not one after another.
+  that was taken is not handed out again for 10. So a worker takes one job at a time, and sends it at once.
+- **Four lanes for refunds and four for messages.** A lane does one job after another. So a provider that does not answer holds up refunds, but no
+  messages, and one slow job holds up only its own lane. If one kind gets no answers at all, its jobs move slowly until it answers again.
 - **A job can still be done twice,** for example by a worker that was slow or died before it noted the job as done. Whoever receives it
   must recognise a repeat by its id (0018).
 - **If the worker dies,** the job's next try comes, and somebody takes it again. If the try fails, the same happens.
 - **The wait doubles** from 10 seconds up to 5 minutes. A job is never given up. After ten tries, every further one is logged as an
-  error.
-- **Done jobs** are marked, not deleted. Clearing them out is left for Gate 6.
+  error. The number of tries has a limit in the database, because one row with an impossible number would stop everybody from taking jobs.
+- **Done jobs** are marked, not deleted, and the database refuses to open one again. Clearing them out is left for Gate 6.
 
 The worker is a second program, `src/worker.ts`, from the same image as the server. It also ends holds (0016). It can be stopped and
 started on its own, and several may run at once.

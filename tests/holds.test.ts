@@ -12,7 +12,7 @@ import { buildApp } from '../src/app.ts';
 import { book, cancelBooking, findBooking, type Booking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
 import { migrate } from '../src/migrate.ts';
-import { APP_PASSWORD, DATABASE_URL, PAYMENT_SECRET, withDatabase, withNewKey } from './helpers.ts';
+import { PASSWORDS, DATABASE_URL, PAYMENT_SECRET, withDatabase, withNewKey } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 const LONG = 300;
@@ -221,7 +221,7 @@ test('bookings from before there were holds stay what they were', async (t) => {
   const old = files.filter((file) => file < '0004');
   assert.equal(old.length, 3);
   for (const file of old) await copyFile(path.join('migrations', file), path.join(folder, file));
-  await migrate(withDatabase(name), APP_PASSWORD, folder);
+  await migrate(withDatabase(name), PASSWORDS, folder);
   const sold = await asOwner(async (owner) => {
     await owner.query(`INSERT INTO trains VALUES ('12345', 'Old Express');
       INSERT INTO stops VALUES ('12345', 0, 'A'), ('12345', 1, 'B');
@@ -235,7 +235,7 @@ test('bookings from before there were holds stay what they were', async (t) => {
   }, name);
 
   for (const file of files) await copyFile(path.join('migrations', file), path.join(folder, file));
-  await migrate(withDatabase(name), APP_PASSWORD, folder);
+  await migrate(withDatabase(name), PASSWORDS, folder);
   const seen = await Promise.all(sold.map((id) => findBooking(pool, id)));
   assert.deepEqual(seen.map((each) => [each?.status, each?.farePaise, each?.holdExpiresAt]),
     [['confirmed', undefined, undefined], ['cancelled', undefined, undefined]]);

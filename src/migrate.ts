@@ -6,6 +6,9 @@ import { Client } from 'pg';
 const FOLDER = path.join(import.meta.dirname, '../migrations');
 const LOCK = 20_261_223; // Any fixed number, as long as every runner uses the same one.
 
+/** The database users with few rights, and what they log in with. */
+export type Passwords = Record<'booking_app' | 'booking_worker', string>;
+
 interface Migration {
   name: string;
   checksum: string;
@@ -13,18 +16,18 @@ interface Migration {
 }
 
 /**
- * Brings the tables up to date, and sets the password of the limited user that the server logs in as.
+ * Brings the tables up to date, and sets the passwords of the limited users that the server and the worker log in as.
  * Either all new files are applied, or none of them. Returns the names of the files it applied.
  */
 export async function migrate(
-  ownerUrl: string, appPassword: string, folder = FOLDER, lockTimeout = 30_000,
+  ownerUrl: string, passwords: Passwords, folder = FOLDER, lockTimeout = 30_000,
 ): Promise<string[]> {
   const migrations = await readMigrations(folder);
   // Users belong to the whole PostgreSQL server, not to one database. Locks do not, so runners for different
   // databases take this one in a database that they all share.
   const shared = new URL(ownerUrl);
   shared.pathname = '/postgres';
-  await underLock(shared.href, lockTimeout, (client) => setAppPassword(client, appPassword));
+  await underLock(shared.href, lockTimeout, (client) => setPasswords(client, passwords));
   return underLock(ownerUrl, lockTimeout, (client) => applyNewFiles(client, migrations));
 }
 
@@ -84,9 +87,11 @@ async function readMigrations(folder: string): Promise<Migration[]> {
   }));
 }
 
-async function setAppPassword(client: Client, password: string): Promise<void> {
-  const found = await client.query("SELECT FROM pg_roles WHERE rolname = 'booking_app'");
-  if (found.rowCount === 0) await client.query('CREATE ROLE booking_app');
-  // This statement cannot take query parameters.
-  await client.query(`ALTER ROLE booking_app LOGIN PASSWORD ${client.escapeLiteral(password)}`);
+async function setPasswords(client: Client, passwords: Passwords): Promise<void> {
+  for (const [user, password] of Object.entries(passwords)) {
+    const found = await client.query('SELECT FROM pg_roles WHERE rolname = $1', [user]);
+    // These two statements cannot take query parameters.
+    if (found.rowCount === 0) await client.query(`CREATE ROLE ${client.escapeIdentifier(user)}`);
+    await client.query(`ALTER ROLE ${client.escapeIdentifier(user)} LOGIN PASSWORD ${client.escapeLiteral(password)}`);
+  }
 }

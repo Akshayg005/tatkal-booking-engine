@@ -41,6 +41,7 @@ async function setUp(t: TestContext, berths = 1) {
 
 const paymentFor = ({ id, farePaise = 0 }: Booking): Payment => ({ paymentId: `pay_${randomUUID()}`, bookingId: id, amountPaise: farePaise });
 const CONFIRMED = { kind: 'booking_confirmed', paymentId: null };
+const CANCELLED = { kind: 'booking_cancelled', paymentId: null };
 const refundOf = ({ paymentId }: Payment) => ({ kind: 'refund', paymentId });
 
 test('a payment in time confirms the booking, and the passenger will hear of it', async (t) => {
@@ -140,7 +141,7 @@ test('cancelling a paid booking refunds it once, and a payment for a cancelled b
   await Promise.all([cancelBooking(pool, paid.id), cancelBooking(pool, paid.id), cancelBooking(pool, paid.id)]);
   await sendPayment(app, payment); // A late copy.
   assert.deepEqual(await saved(paid.id),
-    { status: 'cancelled', usedPayment: payment.paymentId, payments: [payment.paymentId], events: [CONFIRMED, refundOf(payment)] });
+    { status: 'cancelled', usedPayment: payment.paymentId, payments: [payment.paymentId], events: [CANCELLED, CONFIRMED, refundOf(payment)] });
 
   const unpaid = await hold();
   await cancelBooking(pool, unpaid.id);

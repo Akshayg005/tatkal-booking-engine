@@ -6,10 +6,10 @@ import { readSetupConfig } from './config.ts';
 import { logSerializers } from './logging.ts';
 import { migrate } from './migrate.ts';
 
-const { ownerDatabaseUrl, appPassword, demoData } = readSetupConfig(process.env);
+const { ownerDatabaseUrl, passwords, demoData } = readSetupConfig(process.env);
 
 try {
-  const applied = await migrate(ownerDatabaseUrl, appPassword);
+  const applied = await migrate(ownerDatabaseUrl, passwords);
   console.log(applied.length > 0 ? `applied ${applied.join(', ')}` : 'the tables are already up to date');
   if (demoData) await addDemoTrain();
 } catch (error) {

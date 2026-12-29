@@ -21,7 +21,7 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 | I4 | None yet. The waitlist is still to come in Gate 3 |
 | I3, retried requests | All tests in [repeats.test.ts](../tests/repeats.test.ts) and [adversarial/repeats.test.ts](../tests/adversarial/repeats.test.ts) whose name starts with "I3" |
 | I3, payments | All tests in [payments.test.ts](../tests/payments.test.ts) whose name starts with "I3", and the random test above |
-| I6 | All tests in [payments.test.ts](../tests/payments.test.ts) with "I6" in their name, and the random test above: every payment is used, or its refund is written down. All tests in [worker.test.ts](../tests/worker.test.ts): a refund that is written down is sent until the provider says yes |
+| I6 | All tests in [payments.test.ts](../tests/payments.test.ts) with "I6" in their name, and the random test above: every payment is used, or its refund is written down. All tests in [worker.test.ts](../tests/worker.test.ts): a refund that is written down is sent until the provider says yes, and a payment is never both used and refunded |
 | I5 | None yet. The README has no measured numbers |
 
 `npm test` runs all of them, with 200 random sequences. `npm run test:invariants -- 5000` runs 5,000.

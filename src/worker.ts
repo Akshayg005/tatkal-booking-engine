@@ -1,11 +1,15 @@
 // The second program (0019): it ends holds that nobody paid for, and sends messages and refunds. Several may run at once.
 import { readWorkerConfig } from './config.ts';
 import { createPool, surviveLostConnections } from './db.ts';
-import { doJobs, expireHolds, type Log } from './jobs.ts';
+import { doJob, expireHolds, type Log } from './jobs.ts';
 import { logSerializers } from './logging.ts';
 import { repeat } from './repeat.ts';
 
-const { databaseUrl, outsideUrl } = readWorkerConfig(process.env);
+// Lanes for each kind of job. A lane has one job at a time, so a program that does not answer blocks only its own kind, and one slow job only its
+// lane. Together with ending holds they never need more than the 10 connections of the pool.
+const LANES = 4;
+
+const { databaseUrl, outside } = readWorkerConfig(process.env);
 const pool = createPool(databaseUrl);
 const stopping = new AbortController();
 // The same form as the server's log.
@@ -23,13 +27,14 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 surviveLostConnections(pool, (reason) => log('error', 'lost a database connection', { reason }));
 log('info', 'worker started');
 const options = { log, stop: stopping.signal, onHang: () => process.exit(1) }; // Docker starts us again.
-await Promise.all([ // Apart from each other, so that a slow provider never keeps a berth blocked.
+await Promise.all([
   repeat('ending holds', async () => {
     const { ended, more } = await expireHolds(pool);
     if (ended > 0) log('info', 'holds ended', { ended });
     return more;
   }, options),
-  repeat('sending jobs', () => doJobs(pool, outsideUrl, log), options),
+  ...(['refund', 'message'] as const).flatMap((kind) => Array.from({ length: LANES }, () =>
+    repeat(`sending a ${kind}`, () => doJob(pool, outside, kind, log), options))),
 ]);
 await pool.end();
 log('info', 'worker stopped');

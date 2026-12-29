@@ -41,6 +41,7 @@ services:
     environment:
       OWNER_DATABASE_URL: postgres://booking:local-only@db:5432/booking
       APP_DATABASE_PASSWORD: local-only-app
+      WORKER_DATABASE_PASSWORD: local-only-worker
       DEMO_DATA: "yes"
     depends_on:
       db: { condition: service_healthy }

@@ -8,14 +8,14 @@ import type { Payment } from '../src/payments.ts';
 import { DATABASE_SERVER } from './database-server.ts';
 
 // The passwords in compose.yaml. Tests share the PostgreSQL server with the running app, but not its database.
-export const APP_PASSWORD = 'local-only-app';
+export const PASSWORDS = { booking_app: 'local-only-app', booking_worker: 'local-only-worker' };
 export const PAYMENT_SECRET = 'only-for-the-tests';
 export const DATABASE_URL = appDatabase('booking_test');
 export const OWNER_DATABASE_URL = withDatabase('booking_test');
 
-/** The address that the server itself would use for a database on the test server. */
-export function appDatabase(name: string): string {
-  return `postgres://booking_app:${APP_PASSWORD}@${DATABASE_SERVER}/${name}`;
+/** The address that the server itself, or the worker, would use for a database on the test server. */
+export function appDatabase(name: string, user: keyof typeof PASSWORDS = 'booking_app'): string {
+  return `postgres://${user}:${PASSWORDS[user]}@${DATABASE_SERVER}/${name}`;
 }
 
 /** The owner's address of the same database. */

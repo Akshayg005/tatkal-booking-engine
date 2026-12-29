@@ -1,4 +1,6 @@
 import { HOLD_SECONDS } from './bookings.ts';
+import type { Outside } from './jobs.ts';
+import type { Passwords } from './migrate.ts';
 
 export interface Config {
   databaseUrl: string;
@@ -29,33 +31,38 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
 
 export interface SetupConfig {
   ownerDatabaseUrl: string;
-  appPassword: string;
+  passwords: Passwords;
   demoData: boolean;
 }
 
 /** Settings for setup.ts, which prepares the database as its owner. */
 export function readSetupConfig(env: NodeJS.ProcessEnv): SetupConfig {
-  const appPassword = env.APP_DATABASE_PASSWORD ?? '';
-  if (appPassword === '') throw new Error('APP_DATABASE_PASSWORD must be the password that the server will log in with');
+  const passwords = { booking_app: env.APP_DATABASE_PASSWORD ?? '', booking_worker: env.WORKER_DATABASE_PASSWORD ?? '' };
+  if (passwords.booking_app === '') throw new Error('APP_DATABASE_PASSWORD must be the password that the server will log in with');
+  if (passwords.booking_worker === '') throw new Error('WORKER_DATABASE_PASSWORD must be the password that the worker will log in with');
+  if (passwords.booking_app === passwords.booking_worker) throw new Error('The server and the worker must have different passwords.');
   return {
     ownerDatabaseUrl: readDatabaseUrl(env, 'OWNER_DATABASE_URL'),
-    appPassword,
+    passwords,
     demoData: env.DEMO_DATA === 'yes',
   };
 }
 
 export interface WorkerConfig {
   databaseUrl: string;
-  outsideUrl: string;
+  outside: Outside;
 }
 
 /** The settings of the worker. */
 export function readWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
-  const outsideUrl = env.OUTSIDE_URL ?? '';
-  if (!/^https?:$/.test(URL.parse(outsideUrl)?.protocol ?? '')) {
-    throw new Error('OUTSIDE_URL must be the http address of the programs that receive messages and refunds.');
+  const url = URL.parse(env.OUTSIDE_URL ?? '');
+  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) { // It could hold a password.
+    throw new Error('OUTSIDE_URL must be the http address of the programs that receive messages and refunds, without a password, "?" or "#".');
   }
-  return { databaseUrl: readDatabaseUrl(env, 'DATABASE_URL'), outsideUrl };
+  const secret = env.OUTSIDE_SECRET ?? '';
+  if (secret.length < 16) throw new Error('OUTSIDE_SECRET must have at least 16 characters, and must not be the PAYMENT_SECRET.');
+  // Without the slash, "refunds" would replace the last part of the path.
+  return { databaseUrl: readDatabaseUrl(env, 'DATABASE_URL'), outside: { url: `${url.origin}${url.pathname.replace(/\/*$/, '/')}`, secret } };
 }
 
 function readNumber(env: NodeJS.ProcessEnv, name: string, normal: number, highest: number): number {

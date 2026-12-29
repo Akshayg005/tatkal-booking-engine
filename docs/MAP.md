@@ -20,9 +20,9 @@ flowchart LR
   client[Client or CI] -->|hold, read, cancel,<br/>health| server[HTTP server<br/>Fastify, TypeScript]
   provider[Payment provider<br/>simulated, still to come] -->|signed messages| server
   server -->|raw SQL through pg,<br/>as a user with few rights| db[(PostgreSQL 18<br/>in Docker)]
-  worker[Worker<br/>ends holds, sends messages<br/>and refunds] -->|the same user| db
-  worker -->|refunds| provider
-  worker -->|messages| passengers[Messages to passengers<br/>simulated, still to come]
+  worker[Worker<br/>ends holds, sends messages<br/>and refunds] -->|as another user<br/>with few rights| db
+  worker -->|signed refunds| provider
+  worker -->|signed messages| passengers[Messages to passengers<br/>simulated, still to come]
   setup[Setup step<br/>before every server start] -->|tables and a demo train,<br/>as the owner| db
 ```
 
@@ -33,12 +33,13 @@ flowchart LR
 | Error answers | [errors.ts](../src/errors.ts) |
 | What the log may contain | [logging.ts](../src/logging.ts) |
 | Booking rules and their SQL | [bookings.ts](../src/bookings.ts); the addresses are in [routes/bookings.ts](../src/routes/bookings.ts) |
-| Payments | [payments.ts](../src/payments.ts) uses or refunds each one; [payment-signature.ts](../src/payment-signature.ts) checks who sent it; the address is in [routes/payments.ts](../src/routes/payments.ts) |
+| Payments | [payments.ts](../src/payments.ts) uses or refunds each one; [payment-signature.ts](../src/payment-signature.ts) checks who sent it, and signs what the worker sends; the address is in [routes/payments.ts](../src/routes/payments.ts) |
 | Tables, and the rule that no berth is sold twice | [0001-trains-and-bookings.sql](../migrations/0001-trains-and-bookings.sql) |
 | The rule that one request makes at most one booking | [0003-one-booking-per-key.sql](../migrations/0003-one-booking-per-key.sql) |
 | Prices and holds | [0004-holds.sql](../migrations/0004-holds.sql) |
-| The rule that a hold ends exactly once, payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql), [0007-unreadable-payments.sql](../migrations/0007-unreadable-payments.sql) |
-| Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns and the check of refunds are in [0006-worker.sql](../migrations/0006-worker.sql) |
+| Payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql), [0007-unreadable-payments.sql](../migrations/0007-unreadable-payments.sql) |
+| The rules that a hold ends exactly once, and that a payment is never both used and refunded | The newest version is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
+| Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns are in [0006-worker.sql](../migrations/0006-worker.sql), and its database user is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
 | Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql) |
 | Connections to the database | [db.ts](../src/db.ts) |
@@ -143,7 +144,7 @@ sequenceDiagram
 ```
 
 The provider repeats a message until it gets 200. All three writes are in one statement, so a crash leaves either all of them or
-none, and a repeat finds out which. Cancelling a paid booking writes down its refund in the same way.
+none, and a repeat finds out which. Cancelling a paid booking writes down its refund and a message in the same way.
 
 ### End holds, send messages and refunds
 
@@ -157,23 +158,22 @@ sequenceDiagram
   loop every second
     W->>D: end the holds that are over (up to 100 at once)
   end
-  loop every second, apart from the other loop
-    W->>D: take up to 10 jobs that are due, and move their next try into the future
-    D-->>W: the jobs
-    par for each job
-      W->>O: the message or refund, with the job's id
-      alt yes within 5 seconds
-        O-->>W: 200
-        W->>D: done
-      else anything else
-        Note over W: log it. The job comes back by itself: after 10 seconds, then 20, up to 5 minutes
-      end
+  loop in 4 lanes for refunds and 4 for messages, until nothing is due, then again every second
+    W->>D: take one job that is due, and move its next try into the future
+    D-->>W: the job
+    W->>O: the message or refund, signed, with the job's id
+    alt the answer repeats the id within 5 seconds
+      O-->>W: 200 (the id)
+      W->>D: done
+    else anything else
+      Note over W: log it. The job comes back by itself: after 10 seconds, then 20, up to 5 minutes
     end
   end
 ```
 
 A worker that dies between sending and noting leaves the job as it is, so it is sent again with the same id (at least once, 0018). Several
-workers pass by each other's rows, so they never take the same job at the same moment.
+workers pass by each other's rows, so they never take the same job at the same moment. Refunds and messages have lanes of their own, so a payment provider
+that does not answer holds up no messages.
 
 ### Health check
 

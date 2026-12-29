@@ -35,22 +35,33 @@ test('config refuses a time to pay that is not from a second to an hour', () => 
   }
 });
 
-test('setup needs the owner\'s address and the password of the server\'s user', () => {
-  const good = { OWNER_DATABASE_URL: DATABASE_URL, APP_DATABASE_PASSWORD: 'app' };
-  assert.deepEqual(readSetupConfig(good), { ownerDatabaseUrl: DATABASE_URL, appPassword: 'app', demoData: false });
+test('setup needs the owner\'s address and the passwords of the server and the worker, which must differ', () => {
+  const good = { OWNER_DATABASE_URL: DATABASE_URL, APP_DATABASE_PASSWORD: 'app', WORKER_DATABASE_PASSWORD: 'worker' };
+  assert.deepEqual(readSetupConfig(good), { ownerDatabaseUrl: DATABASE_URL, passwords: { booking_app: 'app', booking_worker: 'worker' }, demoData: false });
   assert.equal(readSetupConfig({ ...good, DEMO_DATA: 'yes' }).demoData, true);
   // PostgreSQL would take an empty password as "no password".
   for (const APP_DATABASE_PASSWORD of [undefined, '']) {
     assert.throws(() => readSetupConfig({ ...good, APP_DATABASE_PASSWORD }), /APP_DATABASE_PASSWORD/);
+    assert.throws(() => readSetupConfig({ ...good, WORKER_DATABASE_PASSWORD: APP_DATABASE_PASSWORD }), /WORKER_DATABASE_PASSWORD/);
   }
+  assert.throws(() => readSetupConfig({ ...good, WORKER_DATABASE_PASSWORD: 'app' }), /different passwords/);
   assert.throws(() => readSetupConfig({ ...good, OWNER_DATABASE_URL: undefined }), /OWNER_DATABASE_URL/);
 });
 
-test('the worker needs the http address of the outside world', () => {
-  assert.deepEqual(readWorkerConfig({ DATABASE_URL, OUTSIDE_URL: 'http://outside:4000' }),
-    { databaseUrl: DATABASE_URL, outsideUrl: 'http://outside:4000' });
-  for (const OUTSIDE_URL of [undefined, '', 'outside:4000', 'file:///etc/passwd', 'not an address']) {
-    assert.throws(() => readWorkerConfig({ DATABASE_URL, OUTSIDE_URL }), /OUTSIDE_URL/, OUTSIDE_URL);
+test('the worker needs the http address of the outside world and a secret, and never repeats either', () => {
+  const OUTSIDE_SECRET = 'at-least-16-characters';
+  for (const [OUTSIDE_URL, url] of [
+    ['http://outside:4000', 'http://outside:4000/'], ['https://pay.example/api', 'https://pay.example/api/'], ['http://outside/api/?', 'http://outside/api/'],
+  ]) assert.deepEqual(readWorkerConfig({ DATABASE_URL, OUTSIDE_URL, OUTSIDE_SECRET }), { databaseUrl: DATABASE_URL, outside: { url, secret: OUTSIDE_SECRET } });
+  for (const OUTSIDE_URL of [
+    undefined, '', 'outside:4000', 'file:///etc/passwd', 'not an address', 'http://user:hidden@outside', 'http://hidden@outside', 'http://outside/?key=hidden', 'http://outside/#hidden',
+  ]) {
+    assert.throws(() => readWorkerConfig({ DATABASE_URL, OUTSIDE_URL, OUTSIDE_SECRET }),
+      ({ message }: Error) => message.includes('OUTSIDE_URL') && !message.includes('hidden'), OUTSIDE_URL);
+  }
+  for (const secret of [undefined, '', 'hidden']) {
+    assert.throws(() => readWorkerConfig({ DATABASE_URL, OUTSIDE_URL: 'http://outside', OUTSIDE_SECRET: secret }),
+      ({ message }: Error) => message.includes('OUTSIDE_SECRET') && !message.includes('hidden'));
   }
 });
 
@@ -58,7 +69,7 @@ test('an error about a database address does not show the address, which holds a
   const wrong = 'mysql://user:secret-password@db/booking';
   for (const read of [
     () => readConfig({ DATABASE_URL: wrong }),
-    () => readSetupConfig({ OWNER_DATABASE_URL: wrong, APP_DATABASE_PASSWORD: 'app' }),
+    () => readSetupConfig({ OWNER_DATABASE_URL: wrong, APP_DATABASE_PASSWORD: 'app', WORKER_DATABASE_PASSWORD: 'worker' }),
   ]) {
     assert.throws(read, (error: Error) => /DATABASE_URL/.test(error.message) && !error.message.includes('secret-password'));
   }

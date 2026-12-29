@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
 import { book, cancelBooking, type Booking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
-import { doJobs, expireHolds, takeJobs, type Log } from '../src/jobs.ts';
+import { doJob, expireHolds, takeJob, type Log } from '../src/jobs.ts';
+import { isSigned } from '../src/payment-signature.ts';
 import { recordPayment } from '../src/payments.ts';
 import { repeat } from '../src/repeat.ts';
 import { openWire, portOf, until } from './adversarial/support.ts';
@@ -19,10 +20,12 @@ import { DATE, addTrain, asOwner } from './trains.ts';
 
 // Its own, because the worker ends every hold and takes every job that it finds. The tests in this file run one after another.
 const DATABASE = 'booking_test_worker';
+const SECRET = 'between-the-worker-and-the-outside';
 
+/** A train, and two database users: "pool" is the server's, and "worker" the worker's. */
 async function setUp(t: TestContext, berths = 1) {
-  const pool = createPool(appDatabase(DATABASE));
-  t.after(() => pool.end());
+  const [pool, worker] = [createPool(appDatabase(DATABASE)), createPool(appDatabase(DATABASE, 'booking_worker'))];
+  t.after(() => Promise.all([pool.end(), worker.end()]));
   await asOwner((owner) => owner.query('TRUNCATE bookings, payments, outbox'), DATABASE);
   const train = await addTrain({ stations: ['A', 'B'], berths }, DATABASE);
   const hold = async (holdSeconds = 300): Promise<Booking> => {
@@ -37,81 +40,93 @@ async function setUp(t: TestContext, berths = 1) {
     assert.equal(await recordPayment(pool, { paymentId, bookingId: id, amountPaise: farePaise }), 'confirmed');
     return { id, paymentId, amountPaise: farePaise };
   };
-  return { pool, train, hold, confirm };
+  return { pool, worker, train, hold, confirm };
 }
 
 const statusOf = async (pool: Pool, id: string) =>
   (await pool.query<{ status: string }>('SELECT status FROM bookings WHERE id = $1', [id])).rows[0]?.status;
 const openJobs = async (pool: Pool) => (await pool.query('SELECT FROM outbox WHERE done_at IS NULL')).rowCount;
 /** Lets the time pass that a job has to wait for its next try. */
-const jobsAreDue = (pool: Pool) => pool.query('UPDATE outbox SET next_try_at = now() WHERE done_at IS NULL');
+const jobsAreDue = (worker: Pool) => worker.query('UPDATE outbox SET next_try_at = now() WHERE done_at IS NULL');
+/** Does every job that is due, as one lane for each kind would. */
+async function sendAll(worker: Pool, url: string, log: Log = openLog().log, timeLimit?: number) {
+  for (const kind of ['refund', 'message'] as const) while (await doJob(worker, { url, secret: SECRET }, kind, log, timeLimit));
+}
 
 interface Received { path: string; eventId: string; [field: string]: unknown }
 
-/** The programs that receive messages and refunds. The test decides what they answer, and when. */
-async function openOutside(t: TestContext, answer: (received: Received, all: Received[]) => number | Promise<number> = () => 200) {
+type Answer = number | { status?: number; body: string | AsyncIterable<string> };
+
+/** The programs that receive messages and refunds. The test decides what they answer, and when. Normally they repeat the event's id. */
+async function openOutside(t: TestContext, answer: (received: Received, all: Received[]) => Answer | Promise<Answer> = () => 200) {
   const received: Received[] = [];
-  const server = http.createServer((request, response) => {
-    let body = '';
-    request.on('data', (chunk: Buffer) => { body += chunk.toString(); });
-    request.on('end', () => {
-      const message = { path: request.url ?? '', ...JSON.parse(body) as { eventId: string } };
-      received.push(message);
-      void Promise.resolve(answer(message, received)).then((status) => {
-        response.writeHead(status, { location: '/elsewhere' });
-        response.end('{}');
-      });
-    });
-  });
+  const respond = async (request: http.IncomingMessage, response: http.ServerResponse) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk as Buffer);
+    const body = Buffer.concat(chunks);
+    if (!isSigned(SECRET, body, request.headers.signature)) return void response.writeHead(401).end();
+    const message = { path: request.url ?? '', ...JSON.parse(body.toString()) as { eventId: string } };
+    received.push(message);
+    const said = await answer(message, received);
+    const { status = 200, body: text } = typeof said === 'number' ? { status: said, body: JSON.stringify({ eventId: message.eventId }) } : said;
+    response.writeHead(status, { location: '/elsewhere' });
+    for await (const part of typeof text === 'string' ? [text] : text) {
+      if (response.destroyed) return;
+      response.write(part);
+    }
+    response.end();
+  };
+  const server = http.createServer((request, response) => { respond(request, response).catch(() => response.destroy()); });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
-  return { url: `http://127.0.0.1:${portOf(server)}`, received };
+  return { url: `http://127.0.0.1:${portOf(server)}/`, received };
 }
+const silence = () => new Promise<number>(() => undefined);
 
 /** Collects what is logged. */
 function openLog() {
-  const lines: { level: string; attempts?: unknown }[] = [];
+  const lines: { level: string; attempts?: unknown; err?: unknown }[] = [];
   const log: Log = (level, _message, details) => { lines.push({ level, ...details }); };
   return { lines, log };
 }
 
 test('the worker ends only holds that are over, and then the berth is free', async (t) => {
-  const { pool, hold } = await setUp(t, 3);
+  const { pool, worker, hold } = await setUp(t, 3);
   const [over, running, cancelled] = [await hold(0), await hold(), await hold()];
   await cancelBooking(pool, cancelled.id);
-  assert.deepEqual(await expireHolds(pool), { ended: 1, more: false });
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: false });
   assert.deepEqual([await statusOf(pool, over.id), await statusOf(pool, running.id), await statusOf(pool, cancelled.id)], ['expired', 'held', 'cancelled']);
   assert.equal((await hold()).berth, over.berth);
-  assert.deepEqual(await expireHolds(pool), { ended: 0, more: false });
+  assert.deepEqual(await expireHolds(worker), { ended: 0, more: false });
 });
 
 test('many holds that are over at once are ended a hundred at a time', async (t) => {
-  const { pool, train } = await setUp(t, 101);
+  const { pool, worker, train } = await setUp(t, 101);
   await pool.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
     SELECT $1, r.id, b.id, 0, 1, 'Asha', gen_random_uuid(), 'held', now() FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
-  assert.deepEqual(await expireHolds(pool), { ended: 100, more: true });
-  assert.deepEqual(await expireHolds(pool), { ended: 1, more: false });
+  assert.deepEqual(await expireHolds(worker), { ended: 100, more: true });
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: false });
 });
 
 test('the worker does not wait for a hold that somebody is changing, and ends the others', async (t) => {
-  const { pool, hold } = await setUp(t, 2);
+  const { pool, worker, hold } = await setUp(t, 2);
   const [busy, other] = [await hold(0), await hold(0)];
   await asOwner(async (rival) => {
     await rival.query('BEGIN');
     await rival.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [busy.id]);
-    assert.deepEqual(await expireHolds(pool), { ended: 1, more: false }); // Would fail after 2 seconds if it waited.
+    assert.deepEqual(await expireHolds(worker), { ended: 1, more: false }); // Would fail after 2 seconds if it waited.
     await rival.query('ROLLBACK');
   }, DATABASE);
   assert.equal(await statusOf(pool, other.id), 'expired');
-  assert.deepEqual(await expireHolds(pool), { ended: 1, more: false });
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: false });
 });
 
 test('I2, I6: a payment that races with the worker either confirms, or the hold expires and the money goes back', async (t) => {
   const ROUNDS = 60;
-  const { pool, hold } = await setUp(t, ROUNDS);
+  const { pool, worker, hold } = await setUp(t, ROUNDS);
   let paying = true;
-  const ending = (async () => { while (paying) await expireHolds(pool); })();
+  const ending = (async () => { while (paying) await expireHolds(worker); })();
   const outcomes = { confirmed: 0, expired: 0 };
   await Promise.all(Array.from({ length: 6 }, async (_, lane) => {
     for (let round = lane; round < ROUNDS; round += 6) {
@@ -131,125 +146,236 @@ test('I2, I6: a payment that races with the worker either confirms, or the hold 
   assert.ok(outcomes.confirmed > 5 && outcomes.expired > 5, JSON.stringify(outcomes)); // Otherwise the deadline was never close.
 });
 
-test('a message and a refund arrive with what the other program needs, and are not sent again', async (t) => {
-  const { pool, confirm } = await setUp(t);
+test('messages and a refund arrive with what the other program needs, and are not sent again', async (t) => {
+  const { pool, worker, confirm } = await setUp(t);
   const { id, paymentId, amountPaise } = await confirm();
   await cancelBooking(pool, id);
   const { url, received } = await openOutside(t);
   const { log, lines } = openLog();
-  assert.equal(await doJobs(pool, url, log), false);
-  const sent = new Map(received.map(({ eventId, ...rest }) => [rest.path, { rest, eventId }]));
-  assert.deepEqual(sent.get('/passenger-messages')?.rest,
-    { path: '/passenger-messages', kind: 'booking_confirmed', bookingId: id, passengerName: 'Asha' });
-  assert.deepEqual(sent.get('/refunds')?.rest, { path: '/refunds', paymentId, amountPaise });
-  assert.equal(new Set(received.map(({ eventId }) => eventId)).size, 2);
+  await sendAll(worker, url, log);
+  assert.deepEqual(received.map((each) => ({ ...each, eventId: undefined })).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)), [
+    { path: '/passenger-messages', eventId: undefined, kind: 'booking_cancelled', bookingId: id, passengerName: 'Asha' },
+    { path: '/passenger-messages', eventId: undefined, kind: 'booking_confirmed', bookingId: id, passengerName: 'Asha' },
+    { path: '/refunds', eventId: undefined, paymentId, amountPaise },
+  ]);
   assert.equal(await openJobs(pool), 0);
-  await pool.query('UPDATE outbox SET next_try_at = now()'); // Even if their time came again.
-  await doJobs(pool, url, log);
-  assert.equal(received.length, 2);
   assert.deepEqual(lines, []);
 });
 
+test('a job that is done is not sent again, even if its next try was already due by then', async (t) => {
+  const { worker, confirm } = await setUp(t);
+  await confirm();
+  const { url, received } = await openOutside(t, async (_, all) => { // Due again, as if this answer had taken too long. Only once, so that the test ends.
+    if (all.length === 1) await jobsAreDue(worker);
+    return 200;
+  });
+  await sendAll(worker, url);
+  assert.equal(received.length, 1);
+});
+
+test('a slow worker whose job was done by another one in the meantime leaves it as it is, without a false alarm', async (t) => {
+  const { pool, worker, confirm } = await setUp(t);
+  await confirm();
+  const { log, lines } = openLog();
+  const { url, received } = await openOutside(t, async (_, all) => {
+    if (all.length === 1) { // The answer to the first worker takes so long that a second one does the whole job.
+      await jobsAreDue(worker);
+      await sendAll(worker, url, log);
+    }
+    return 200;
+  });
+  await sendAll(worker, url, log);
+  assert.equal(received.length, 2);
+  assert.equal(await openJobs(pool), 0);
+  assert.deepEqual(lines, []);
+});
+
+test('a message that was delayed can be recognised as old, because the ids are in the order of the events', async (t) => {
+  const { pool, worker, confirm } = await setUp(t);
+  const { id } = await confirm();
+  let working = false;
+  const { url, received } = await openOutside(t, () => (working ? 200 : 500));
+  await sendAll(worker, url);
+  await cancelBooking(pool, id);
+  working = true;
+  received.length = 0;
+  await sendAll(worker, url); // The confirmation has to wait for its next try, so the cancellation gets there first.
+  await jobsAreDue(worker);
+  await sendAll(worker, url);
+  const messages = received.filter(({ path }) => path === '/passenger-messages');
+  assert.deepEqual(messages.map(({ kind }) => kind), ['booking_cancelled', 'booking_confirmed']);
+  assert.ok((messages[0]?.eventId ?? '') > (messages[1]?.eventId ?? ''));
+});
+
 test('a refund for a booking that does not exist, or that nobody can read, is sent as well', async (t) => {
-  const { pool } = await setUp(t);
+  const { pool, worker } = await setUp(t);
   const paymentIds = [randomUUID(), randomUUID()].sort();
   for (const [i, bookingId] of [randomUUID(), 'unreadable'].entries()) await recordPayment(pool, { paymentId: paymentIds[i] ?? '', bookingId, amountPaise: 7 });
   const { url, received } = await openOutside(t);
-  await doJobs(pool, url, openLog().log);
+  await sendAll(worker, url);
   assert.deepEqual(received.map((each) => [each.path, each.paymentId, each.amountPaise]).sort(), paymentIds.map((id) => ['/refunds', id, 7]));
 });
 
-test('I6: a payment that a booking is using is never refunded, whatever somebody writes into the outbox', async (t) => {
-  const { pool, hold, confirm } = await setUp(t, 2);
-  const refund = (paymentId: string, bookingId: string) =>
-    pool.query("INSERT INTO outbox (kind, booking_id, payment_id) VALUES ('refund', $1, $2)", [bookingId, paymentId]);
-  const used = await confirm();
-  for (const bookingId of [used.id, randomUUID()]) await assert.rejects(refund(used.paymentId, bookingId), /cannot be refunded/);
+const refund = (client: Pick<Pool, 'query'>, paymentId: string, bookingId: string) =>
+  client.query("INSERT INTO outbox (kind, booking_id, payment_id) VALUES ('refund', $1, $2)", [bookingId, paymentId]);
+const useFor = (client: Pick<Pool, 'query'>, paymentId: string, bookingId: string) =>
+  client.query("UPDATE bookings SET status = 'confirmed', payment_id = $2 WHERE id = $1", [bookingId, paymentId]);
 
-  // The other way round: first the refund, and then a booking takes the payment. Our own code never does this.
+test('I6: a payment is never both used and refunded, whatever somebody writes into the tables', async (t) => {
+  const { pool, worker, hold, confirm } = await setUp(t, 2);
+  const used = await confirm();
+  for (const bookingId of [used.id, randomUUID()]) await assert.rejects(refund(pool, used.paymentId, bookingId), /cannot be refunded/);
+
   const { id, farePaise = 0 } = await hold();
   const paymentId = randomUUID();
   await pool.query('INSERT INTO payments (id, booking_id, amount_paise) VALUES ($1, $2, $3)', [paymentId, id, farePaise]);
-  await refund(paymentId, id);
-  await pool.query("UPDATE bookings SET status = 'confirmed', payment_id = $2 WHERE id = $1", [id, paymentId]);
+  await refund(pool, paymentId, id);
+  await assert.rejects(useFor(pool, paymentId, id), /cannot confirm a booking/);
+
+  // Even if the rules in the database were gone, the worker would not pay.
+  await asOwner(async (owner) => {
+    await owner.query('SET session_replication_role = replica'); // Switches them off for this connection.
+    await useFor(owner, paymentId, id);
+  }, DATABASE);
   const { url, received } = await openOutside(t);
   const { log, lines } = openLog();
-  await doJobs(pool, url, log);
+  await sendAll(worker, url, log);
   assert.deepEqual(received.map(({ path }) => path), ['/passenger-messages']); // Of the first booking.
   assert.equal(lines.length, 1);
   assert.equal(await openJobs(pool), 1);
 });
 
+for (const [name, first, second, error] of [
+  ['a refund and then a booking', refund, useFor, /cannot confirm a booking/], ['a booking and then a refund', useFor, refund, /cannot be refunded/],
+] as const) {
+  test(`I6: ${name} that want the same payment at the same moment: only one of them gets it`, async (t) => {
+    const { pool, hold } = await setUp(t);
+    const { id, farePaise = 0 } = await hold();
+    for (const end of ['ROLLBACK', 'COMMIT']) {
+      const paymentId = randomUUID();
+      await pool.query('INSERT INTO payments (id, booking_id, amount_paise) VALUES ($1, $2, $3)', [paymentId, id, farePaise]);
+      await asOwner(async (rival) => {
+        const { rows: [{ pid } = {}] } = await rival.query<{ pid?: number }>('SELECT pg_backend_pid() AS pid');
+        await rival.query('BEGIN');
+        await first(rival, paymentId, id);
+        const waiting = second(pool, paymentId, id).then(() => 'done', (reason: Error) => reason.message);
+        for (const giveUp = Date.now() + 1_500; ;) { // Without this, the two might never have met.
+          const { rowCount } = await pool.query('SELECT FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))', [pid]);
+          if (rowCount === 1) break;
+          assert.ok(Date.now() < giveUp, 'the second one never had to wait');
+        }
+        await rival.query(end);
+        if (end === 'COMMIT') assert.match(await waiting, error);
+        else assert.equal(await waiting, 'done');
+      }, DATABASE);
+      if (end === 'ROLLBACK') await asOwner(async (owner) => { // Back to an unpaid hold.
+        await owner.query("SET session_replication_role = replica; UPDATE bookings SET status = 'held', payment_id = NULL; TRUNCATE outbox");
+      }, DATABASE);
+    }
+  });
+}
+
 test('two workers never take the same job at the same moment, and do not wait for each other', async (t) => {
-  const { pool, confirm } = await setUp(t, 25);
+  const { worker, confirm } = await setUp(t, 25);
   for (let i = 0; i < 25; i += 1) await confirm();
+  const take = async (times: number) =>
+    (await Promise.all(Array.from({ length: times }, () => takeJob(worker, 'message')))).flatMap((job) => job?.id ?? []);
   const taken = await asOwner(async (slow) => {
     await slow.query('BEGIN');
     // Another worker in the middle of taking the first three.
     const { rows } = await slow.query<{ id: string }>('SELECT id FROM outbox ORDER BY next_try_at LIMIT 3 FOR UPDATE');
-    const ids = (await Promise.all([takeJobs(pool), takeJobs(pool)])).flat().map(({ id }) => id);
+    const ids = await take(20);
     await slow.query('ROLLBACK');
     assert.ok(rows.every(({ id }) => !ids.includes(id)));
     return ids;
   }, DATABASE);
   assert.equal(taken.length, 20);
-  const rest = (await takeJobs(pool)).map(({ id }) => id);
+  const rest = await take(8);
   assert.equal(rest.length, 5);
   assert.equal(new Set([...taken, ...rest]).size, 25);
-  assert.deepEqual(await takeJobs(pool), []); // They are not due again yet.
+  assert.deepEqual(await take(1), []); // They are not due again yet.
 });
 
 test('the wait for the next try doubles from 10 seconds up to 5 minutes, and a job is never given up', async (t) => {
-  const { pool, confirm } = await setUp(t);
+  const { pool, worker, confirm } = await setUp(t);
   await confirm();
   const { url } = await openOutside(t, () => 500);
   const { log, lines } = openLog();
   const waits: number[] = [];
   for (let attempt = 1; attempt <= 12; attempt += 1) {
     const { rows: [clock] } = await pool.query<{ now: Date }>('SELECT now() AS now');
-    await doJobs(pool, url, log);
+    await sendAll(worker, url, log);
     const { rows: [job] } = await pool.query<{ wait: number }>(
       'SELECT extract(epoch FROM next_try_at - $1::timestamptz)::float AS wait FROM outbox', [clock?.now]);
     waits.push(Math.floor((job?.wait ?? 0) / 10) * 10); // A few milliseconds have passed in between.
-    await jobsAreDue(pool);
+    await jobsAreDue(worker);
   }
   assert.deepEqual(waits, [10, 20, 40, 80, 160, 300, 300, 300, 300, 300, 300, 300]);
   assert.deepEqual(lines.map(({ level }) => level), [...Array<string>(9).fill('warn'), 'error', 'error', 'error']);
   assert.equal(await openJobs(pool), 1);
 });
 
-test('only a clear yes counts: errors, other addresses, silence and a program that is off all lead to another try', async (t) => {
-  const { pool, confirm } = await setUp(t);
+test('a job with an impossible number of tries cannot exist, and one with the highest number does not hold up the others', async (t) => {
+  const { pool, worker, confirm } = await setUp(t, 2);
   await confirm();
-  const { log, lines } = openLog();
-  const answers = [500, 404, 302, new Promise<number>(() => undefined)];
-  const { url, received } = await openOutside(t, () => answers.shift() ?? 200);
-  await doJobs(pool, 'http://127.0.0.1:1', log); // Nothing listens there.
-  for (let left = answers.length; left > 0; left -= 1) {
-    await jobsAreDue(pool);
-    await doJobs(pool, url, log, 300);
-    assert.equal(await openJobs(pool), 1);
+  for (const attempts of [-1, 1_000_001]) await assert.rejects(worker.query('UPDATE outbox SET attempts = $1', [attempts]), /check constraint/);
+  await worker.query('UPDATE outbox SET attempts = 1000000');
+  await confirm();
+  const { url, received } = await openOutside(t);
+  await sendAll(worker, url);
+  assert.equal(received.length, 2);
+  for (const change of ['done_at = NULL', 'next_try_at = now()', 'attempts = 0']) {
+    await assert.rejects(worker.query(`UPDATE outbox SET ${change}`), /done cannot be changed/, change);
   }
-  assert.equal(lines.length, 5);
-  await jobsAreDue(pool);
-  await doJobs(pool, url, log);
   assert.equal(await openJobs(pool), 0);
-  assert.equal(new Set(received.map(({ eventId }) => eventId)).size, 1); // Always the same id.
 });
 
-test('the jobs of one round are sent at the same moment, so a slow program does not hold up the others', async (t) => {
-  const { pool, confirm } = await setUp(t, 10);
-  for (let i = 0; i < 10; i += 1) await confirm();
-  let allHere: () => void = () => undefined;
-  const together = new Promise<void>((resolve) => { allHere = resolve; });
-  const { url } = await openOutside(t, async (_, all) => { // Nobody gets an answer before all ten have arrived.
-    if (all.length === 10) allHere();
-    await together;
-    return 200;
-  });
-  assert.equal(await doJobs(pool, url, openLog().log, 2_000), true); // There may be more.
+test('only an answer that names the job counts: errors, other addresses, silence and a program that is off all lead to another try', async (t) => {
+  const { pool, worker, confirm } = await setUp(t);
+  await confirm();
+  const { log, lines } = openLog();
+  const endless = async function* () { for (;;) { yield ' '; await sleep(20); } };
+  const answers: (Answer | Promise<Answer>)[] = [
+    // 307 asks for the same request again, at another address.
+    500, 404, 307, silence(), { body: '' }, { body: '<h1>Welcome SECRET</h1>' }, { body: 'null' }, { body: JSON.stringify({ eventId: randomUUID() }) },
+    { body: ' '.repeat(5_000) }, { body: endless() },
+  ];
+  const { url, received } = await openOutside(t, () => answers.shift() ?? 200);
+  await sendAll(worker, 'http://127.0.0.1:1/', log); // Nothing listens there.
+  for (let left = answers.length; left > 0; left -= 1) {
+    await jobsAreDue(worker);
+    await sendAll(worker, url, log, 300);
+    assert.equal(await openJobs(pool), 1, `after ${received.length}`);
+  }
+  assert.equal(lines.length, 11);
+  assert.doesNotMatch(lines.map(({ err }) => String(err)).join(), /SECRET/); // Whatever a wrong address may tell us.
+  assert.match(String(lines[9]?.err), /too long/);
+  await jobsAreDue(worker);
+  await sendAll(worker, url, log);
   assert.equal(await openJobs(pool), 0);
+  assert.equal(new Set(received.map(({ eventId }) => eventId)).size, 1); // Always the same id.
+  assert.ok(received.every(({ path }) => path === '/passenger-messages'));
 });
+
+for (const [name, silent] of [
+  ['a hundred refunds that get no answer', (_: Received[], { path }: Received) => path === '/refunds'],
+  ['a message that gets no answer', (all: Received[], { eventId }: Received) => eventId === all.find(({ path }) => path !== '/refunds')?.eventId],
+] as const) {
+  test(`${name} must not hold up the other messages`, async (t) => {
+    const { pool, confirm } = await setUp(t, 21);
+    const { url, received } = await openOutside(t, (message, all) => (silent(all, message) ? silence() : 200));
+    await pool.query(`WITH paid AS (INSERT INTO payments (id, amount_paise) SELECT gen_random_uuid(), 7 FROM generate_series(1, 100) RETURNING id)
+      INSERT INTO outbox (kind, payment_id) SELECT 'refund', id FROM paid`);
+    await confirm();
+    startWorker(t, url);
+    const messages = () => received.filter(({ path }) => path !== '/refunds');
+    await until('the worker to start', () => messages().length > 0);
+    const start = Date.now();
+    for (let i = 0; i < 20; i += 1) await confirm();
+    await until('all messages', () => new Set(messages().map(({ eventId }) => eventId)).size === 21);
+    assert.ok(Date.now() - start < 4_000, `${Date.now() - start} ms`); // Less than one silent job takes.
+  });
+}
 
 test('the work is repeated after a pause, at once if there is more, later after an error, and a round that hangs is noticed', async () => {
   const { log, lines } = openLog();
@@ -268,10 +394,10 @@ test('the work is repeated after a pause, at once if there is more, later after 
 });
 
 /** The real program, as Docker would start it. Windows cannot deliver SIGTERM to a process, so a message makes it raise that itself. */
-function startWorker(t: TestContext, outsideUrl: string, databaseUrl = appDatabase(DATABASE)) {
+function startWorker(t: TestContext, outsideUrl: string, databaseUrl = appDatabase(DATABASE, 'booking_worker')) {
   const raiseSignals = 'process.on("message", (name) => process.emit(name)); process.channel.unref();';
   const child = fork(fileURLToPath(new URL('../src/worker.ts', import.meta.url)), {
-    env: { ...process.env, DATABASE_URL: databaseUrl, OUTSIDE_URL: outsideUrl },
+    env: { ...process.env, DATABASE_URL: databaseUrl, OUTSIDE_URL: outsideUrl, OUTSIDE_SECRET: SECRET },
     execArgv: ['--import', `data:text/javascript,${encodeURIComponent(raiseSignals)}`],
     stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
   });
@@ -282,7 +408,7 @@ function startWorker(t: TestContext, outsideUrl: string, databaseUrl = appDataba
 }
 
 test('a worker that is killed between sending and noting loses nothing: the next one sends the job again, with the same id', async (t) => {
-  const { pool, confirm } = await setUp(t);
+  const { pool, worker, confirm } = await setUp(t);
   await confirm();
   let answerNow = false; // The first message arrives, but its answer never does.
   const { url, received } = await openOutside(t, () => (answerNow ? 200 : new Promise<number>(() => undefined)));
@@ -293,7 +419,7 @@ test('a worker that is killed between sending and noting loses nothing: the next
   assert.equal(await openJobs(pool), 1);
 
   answerNow = true;
-  await jobsAreDue(pool);
+  await jobsAreDue(worker);
   const second = startWorker(t, url);
   await until('the second worker to send it again', () => received.length === 2);
   assert.equal(received[0]?.eventId, received[1]?.eventId);
@@ -361,11 +487,11 @@ test('a worker survives a database that is not ready, and one that goes away', a
   const { confirm } = await setUp(t, 2);
   const { url, received } = await openOutside(t);
   const wire = await openWire(t);
-  const databaseUrl = new URL(wire.url);
-  databaseUrl.pathname = DATABASE;
+  const databaseUrl = new URL(appDatabase(DATABASE, 'booking_worker'));
+  databaseUrl.host = new URL(wire.url).host;
   wire.refuse(true);
   const { child, exited, log } = startWorker(t, url, databaseUrl.href);
-  await until('the worker to fail', () => log().includes('sending jobs failed'));
+  await until('the worker to fail', () => log().includes('sending a message failed'));
   await confirm();
   wire.refuse(false);
   await until('the first message', () => received.length === 1);
@@ -373,7 +499,7 @@ test('a worker survives a database that is not ready, and one that goes away', a
   await confirm();
   await until('the second message', () => received.length === 2);
   assert.equal(child.exitCode, null);
-  assert.doesNotMatch(log(), /local-only-app/); // The password.
+  assert.doesNotMatch(log(), /local-only-worker|between-the-worker/); // The password and the secret.
   child.send('SIGTERM');
   assert.deepEqual(await exited, [0, null]);
 });

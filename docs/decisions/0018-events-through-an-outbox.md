@@ -20,11 +20,15 @@ Our server can die at any moment between the two. How does no confirmation get l
 
 ## Decision
 
-The outbox. Three events are sent: a booking is confirmed, somebody on the waitlist gets a berth (0020), and a payment must be refunded.
+The outbox. Four events are sent: a booking is confirmed, a paid booking is cancelled, somebody on the waitlist gets a berth (0020), and a payment must be refunded.
 
 - **What it guarantees:** an event exists exactly when its change was saved, and it is sent at least once.
-- **What it does not:** it can be sent twice, and a later event can arrive first. So every event has an id, and whoever receives it must
-  ignore an id that they have seen. The simulated message service and the simulated provider both do.
+- **What it does not:** it can be sent twice, and a later event can arrive first. So a passenger could hear "confirmed" after the booking was
+  cancelled. The ids are in the order of the events, so whoever receives them must ignore an id that they have seen, and must not let a lower id
+  replace what a higher one said about the same booking.
+- **Who sent it:** every request is signed like the provider's messages to us (0017), over the time and the exact bytes, with a second secret. Whoever
+  receives it must check that. A real provider also needs https, because a signature does not hide what is sent.
+- **When it counts as done:** only if the answer repeats the id. A wrong address may answer 200 to anything, and the refund would be lost.
 
 ## Akshay's reasoning
 

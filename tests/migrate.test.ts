@@ -8,7 +8,7 @@ import { Client } from 'pg';
 import { book, cancelBooking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
 import { migrate } from '../src/migrate.ts';
-import { APP_PASSWORD, DATABASE_URL, withDatabase } from './helpers.ts';
+import { DATABASE_URL, PASSWORDS, appDatabase, withDatabase } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 /** An empty database and an empty migrations folder, both removed after the test. */
@@ -35,7 +35,7 @@ async function setUp(t: TestContext) {
   return {
     tables,
     write: (file: string, sql: string) => writeFile(path.join(folder, file), sql),
-    run: () => migrate(url, APP_PASSWORD, folder),
+    run: () => migrate(url, PASSWORDS, folder),
   };
 }
 
@@ -110,6 +110,21 @@ test('the server\'s database user cannot change tables, delete bookings or rewri
     'UPDATE payments SET amount_paise = 1', 'DELETE FROM payments', "INSERT INTO bookings (payment_id) VALUES ('x')", 'INSERT INTO bookings (fare_paise) VALUES (1)', 'DELETE FROM outbox',
     'ALTER TABLE bookings DROP CONSTRAINT no_berth_sold_twice', "INSERT INTO trains VALUES ('12345', 'x')",
     'SELECT * FROM migrations',
+    'UPDATE outbox SET done_at = now()', "UPDATE outbox SET next_try_at = 'infinity'", 'UPDATE outbox SET attempts = 0', // Only the worker's.
+  ]) {
+    await assert.rejects(pool.query(sql), /permission denied|must be owner/, sql);
+  }
+});
+
+test('the worker\'s database user can only end holds and work through the jobs', async (t) => {
+  const pool = createPool(appDatabase('booking_test', 'booking_worker'));
+  t.after(() => pool.end());
+  const { rows } = await pool.query("SELECT rolsuper, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = current_user");
+  assert.deepEqual(rows, [{ rolsuper: false, rolcreatedb: false, rolcreaterole: false }]);
+  for (const sql of [
+    'CREATE TABLE mine (n integer)', 'DELETE FROM bookings', "INSERT INTO bookings (passenger_name) VALUES ('x')", 'UPDATE bookings SET payment_id = NULL',
+    'SELECT idempotency_key FROM bookings', "INSERT INTO payments (id, amount_paise) VALUES ('x', 1)", "INSERT INTO outbox (kind) VALUES ('refund')",
+    'UPDATE outbox SET payment_id = NULL', "UPDATE outbox SET kind = 'refund'", 'DELETE FROM outbox', "SELECT lock_payment('x')", 'SELECT * FROM migrations',
   ]) {
     await assert.rejects(pool.query(sql), /permission denied|must be owner/, sql);
   }

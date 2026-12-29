@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
 import { migrate } from '../../src/migrate.ts';
-import { APP_PASSWORD, withDatabase } from '../helpers.ts';
+import { PASSWORDS, withDatabase } from '../helpers.ts';
 
 /** Empty databases and a migrations folder with these files, all removed after the test. */
 async function setUp(t: TestContext, files: Record<string, string>, databases = 1) {
@@ -33,7 +33,7 @@ async function setUp(t: TestContext, files: Record<string, string>, databases = 
     await client.end();
     return rows.map((row) => row.name);
   };
-  return { admin, names, tables, run: (database = 0, lockTimeout?: number) => migrate(withDatabase(names[database] ?? ''), APP_PASSWORD, folder, lockTimeout) };
+  return { admin, names, tables, run: (database = 0, lockTimeout?: number) => migrate(withDatabase(names[database] ?? ''), PASSWORDS, folder, lockTimeout) };
 }
 
 test('a file with its own COMMIT cannot leave the tables half changed', async (t) => {
@@ -133,7 +133,7 @@ test('a setup whose file fails names the file and says what PostgreSQL refused',
 
 async function runSetup(url: string): Promise<{ code: unknown; output: string }> {
   const child = spawn(process.execPath, [fileURLToPath(new URL('../../src/setup.ts', import.meta.url))], {
-    env: { ...process.env, OWNER_DATABASE_URL: url, APP_DATABASE_PASSWORD: APP_PASSWORD },
+    env: { ...process.env, OWNER_DATABASE_URL: url, APP_DATABASE_PASSWORD: PASSWORDS.booking_app, WORKER_DATABASE_PASSWORD: PASSWORDS.booking_worker },
   });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk: Buffer) => { output += chunk.toString(); });

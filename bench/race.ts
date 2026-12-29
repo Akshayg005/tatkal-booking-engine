@@ -56,7 +56,7 @@ async function prepare({ way, database }: RaceRecord): Promise<void> {
     await owner.query(`CREATE DATABASE ${database}`);
     if (options['fast-saves']) await owner.query(`ALTER DATABASE ${database} SET synchronous_commit = off`);
   });
-  await migrate(`${OWNER}/${database}`, 'local-only-app');
+  await migrate(`${OWNER}/${database}`, { booking_app: 'local-only-app', booking_worker: 'local-only-worker' });
   await asOwner(database, async (owner) => {
     await owner.query("INSERT INTO trains VALUES ('10000', 'Bench Express')");
     await owner.query(`INSERT INTO stops SELECT '10000', position - 1, station
