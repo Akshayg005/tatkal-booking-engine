@@ -12,7 +12,8 @@ One laptop, described in [SPEC.md](SPEC.md#hardware-and-load).
 | Date | Gate | What was measured | Result | Hardware | Commit | Command |
 |---|---|---|---|---|---|---|
 | 2026-12-27 | 2 | Speed of five ways to handle a race for berths | [Table 1](#1-the-race-for-berths-speed) | Laptop | a66f7e2 | `npm run bench` |
-| 2026-12-27 | 2 | Safety of the same race, with a million tries for each way (two of the five ways so far) | [Table 2](#2-the-race-for-berths-safety) | Laptop | a66f7e2 | `npm run bench -- --tries 1000000 --fast-saves rule`, and the same with `berth-lock` |
+| 2026-12-27 and 2026-12-29 | 2 | Safety of the same race, until each way had gone for a berth a million times | [Table 2](#2-the-race-for-berths-safety) | Laptop | a66f7e2, 58e12e8 and 33c7870 | `npm run bench -- --tries 1000000 --fast-saves`, more than once |
+| 2026-12-29 | 2 | The same race without the rule in the database | [Table 3](#3-the-same-race-without-the-rule) | Laptop | 33c7870 | `npm run bench -- --seconds 10 --without-rule` |
 
 ## 1. The race for berths: speed
 
@@ -42,14 +43,34 @@ them share the retry of [0014](decisions/0014-retry-with-a-random-free-berth.md)
 
 ## 2. The race for berths: safety
 
-The same buyers as in table 1, but each way goes on until it has made a million tries.
+The same buyers as in table 1, but each way goes on until it has gone for a berth a million times. A try that finds no free berth ("sold
+out") does not count, because it races with nobody. Each row adds up two or three runs.
 
-| Way | Tries | Buyers answered | Berths sold | Told "sold out" | Told "try again" | Failed | Berths sold twice |
-|---|---|---|---|---|---|---|---|
-| Rule and retry | 1,000,024 | 802,884 | 307,243 | 495,641 | 0 | 0 | 0 |
-| Lock one berth | 1,000,026 | 799,927 | 303,057 | 496,870 | 0 | 0 | 0 |
+| Way | Tries | Went for a berth | Buyers answered | Berths sold | Told "sold out" | Told "try again" | Failed | Berths sold twice |
+|---|---|---|---|---|---|---|---|---|
+| Rule and retry (used by the server) | 2,000,045 | 1,000,920 | 1,617,508 | 618,383 | 999,125 | 0 | 0 | 0 |
+| Lock the train run | 2,750,000 | 1,030,113 | 2,750,000 | 1,030,113 | 1,719,887 | 0 | 0 | 0 |
+| Lock one berth | 2,040,060 | 1,011,323 | 1,655,293 | 626,556 | 1,028,737 | 0 | 0 | 0 |
+| Version number per train run | 1,450,183 | 1,061,367 | 640,886 | 251,683 | 388,816 | 387 | 0 | 0 |
+| Serializable transactions | 1,450,234 | 1,224,890 | 390,904 | 161,692 | 225,344 | 3,868 | 0 | 0 |
 
-- The other three ways have not been run yet.
 - The rule in the database was on, as it is for every way (0009). The last column comes from the separate query described above.
-- To save time, these runs did not wait for the disk after every sale (`--fast-saves`), and they ran one after the other. So their speed
-  says nothing about the real server, and is left out.
+- To save time, these runs did not wait for the disk after every sale (`--fast-saves`), and they ran one after the other, some of them next to
+  other work on the laptop. So their speed says nothing about the real server, and is left out.
+- The runs used three versions of the booking code. Between them, only the handling of repeated requests changed.
+- They were made before a booking became a hold with a deadline (Gate 3).
+
+## 3. The same race without the rule
+
+What each way does on its own, if the rule against double sales is taken out of the database. 40 buyers at the same moment, 10 seconds for each way.
+
+| Way | Berths sold | Pairs of sales that clash | Safe on its own |
+|---|---|---|---|
+| Rule and retry | 10,683 | 63,580 | No. Without the rule, nothing refuses a sale |
+| Lock the train run | 1,364 | 0 | None seen |
+| Lock one berth | 4,737 | 812 | No. A buyer can get the lock just after a sale that their look did not see |
+| Version number per train run | 300 | 0 | None seen |
+| Serializable transactions | 971 | 0 | None seen |
+
+- This command ends with an error, because it finds clashes. That is what it is for.
+- 10 seconds without a clash prove nothing. They only fail to show one.
