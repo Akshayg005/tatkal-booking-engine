@@ -4,6 +4,7 @@
 // Safety, a million tries each:     npm run bench -- --tries 1000000 --fast-saves
 // Only some of the ways:            npm run bench -- rule berth-lock
 // What each way does on its own:    npm run bench -- --seconds 10 --without-rule
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cpus } from 'node:os';
 import { parseArgs } from 'node:util';
@@ -165,8 +166,16 @@ async function report({ way, database, counts, errors, times, speeds, seconds, t
   return check?.twice === 0 && counts.failed === 0 && answersMatch;
 }
 
+/** What Docker allows the database right now (compose.yaml), because the numbers depend on it. */
+function databaseLimits(): string {
+  const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
+  const [cpu, memory] = docker('inspect', '--format', '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}', docker('compose', 'ps', '--quiet', 'db')).split(' ').map(Number);
+  return `${cpu ? cpu / 1e9 : 'all'} CPUs and ${memory ? `${memory / 2 ** 20} MB of` : 'all'} memory`;
+}
+
 console.log(`${new Date().toISOString()}, ${cpus()[0]?.model}, ${LANES} buyers at once, ${options['without-rule'] ? 'WITHOUT' : 'with'} the rule in the database, `
   + `${options['fast-saves'] ? 'NOT waiting' : 'waiting'} for the disk, rounds: ${ROUNDS}`);
+console.log(`The database may use ${databaseLimits()}.`);
 console.log('Times are in milliseconds, from the request to the final answer.\n');
 console.log('| Way | Seconds | Buyers answered | Answered per second | In its slowest and fastest round | Berths sold per second | Middle time | Slowest 1% from | Slowest | Sold | Sold out | Try again | Failed | Tries | Went for a berth | Tries per buyer | Clashing sales |');
 console.log(`|${'---|'.repeat(17)}`);

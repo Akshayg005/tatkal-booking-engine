@@ -7,5 +7,6 @@ RUN npm ci --omit=dev
 COPY migrations ./migrations
 COPY demo ./demo
 COPY src ./src
+COPY simulated ./simulated
 USER node
 CMD ["node", "src/server.ts"]

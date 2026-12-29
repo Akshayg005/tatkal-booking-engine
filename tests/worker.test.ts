@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -394,10 +398,10 @@ test('the work is repeated after a pause, at once if there is more, later after 
 });
 
 /** The real program, as Docker would start it. Windows cannot deliver SIGTERM to a process, so a message makes it raise that itself. */
-function startWorker(t: TestContext, outsideUrl: string, databaseUrl = appDatabase(DATABASE, 'booking_worker')) {
+function startWorker(t: TestContext, outsideUrl: string, databaseUrl = appDatabase(DATABASE, 'booking_worker'), healthFile = '') {
   const raiseSignals = 'process.on("message", (name) => process.emit(name)); process.channel.unref();';
   const child = fork(fileURLToPath(new URL('../src/worker.ts', import.meta.url)), {
-    env: { ...process.env, DATABASE_URL: databaseUrl, OUTSIDE_URL: outsideUrl, OUTSIDE_SECRET: SECRET },
+    env: { ...process.env, DATABASE_URL: databaseUrl, OUTSIDE_URL: outsideUrl, OUTSIDE_SECRET: SECRET, HEALTH_FILE: healthFile },
     execArgv: ['--import', `data:text/javascript,${encodeURIComponent(raiseSignals)}`],
     stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
   });
@@ -483,18 +487,23 @@ test('a slow program does not keep berths blocked', async (t) => {
   for (const giveUp = Date.now() + 3_000; await statusOf(pool, id) !== 'expired';) assert.ok(Date.now() < giveUp, 'the hold was not ended');
 });
 
-test('a worker survives a database that is not ready, and one that goes away', async (t) => {
+test('a worker survives a database that is not ready, and one that goes away, and leaves its sign of life only while the database answers', async (t) => {
   const { confirm } = await setUp(t, 2);
   const { url, received } = await openOutside(t);
   const wire = await openWire(t);
   const databaseUrl = new URL(appDatabase(DATABASE, 'booking_worker'));
   databaseUrl.host = new URL(wire.url).host;
   wire.refuse(true);
-  const { child, exited, log } = startWorker(t, url, databaseUrl.href);
+  const folder = await mkdtemp(path.join(tmpdir(), 'worker-'));
+  t.after(() => rm(folder, { recursive: true }));
+  const healthFile = path.join(folder, 'healthy');
+  const { child, exited, log } = startWorker(t, url, databaseUrl.href, healthFile);
   await until('the worker to fail', () => log().includes('sending a message failed'));
+  assert.equal(existsSync(healthFile), false);
   await confirm();
   wire.refuse(false);
   await until('the first message', () => received.length === 1);
+  await until('the sign of life', () => existsSync(healthFile));
   wire.cut();
   await confirm();
   await until('the second message', () => received.length === 2);

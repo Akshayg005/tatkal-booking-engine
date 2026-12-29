@@ -4,14 +4,14 @@ A backend for the Tatkal rush, when far more people than berths arrive at the sa
 Built with Node.js, TypeScript and PostgreSQL.
 
 **Status: Gate 3 of 7, being built.** Buyers can hold a berth for part of a journey at the same moment, repeat a request safely, read the
-booking and cancel it. A payment confirms the hold. The payment provider is
-simulated, and no real money moves. **Do not deploy it yet:** the worker that frees unpaid berths, pays refunds back and tells passengers is
-built, but the command below does not start it yet. The waitlist and sign-in come later. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
+booking and cancel it. A payment confirms the hold. A second program, the worker, frees berths that nobody paid for, pays refunds back and
+tells passengers. The payment provider and the messages are simulated, and no real money moves. The waitlist and sign-in come later. **Do not
+deploy it yet:** the passwords in `compose.yaml` are public, and anybody can hold as many berths as they like. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
 simulated, on one laptop that also runs the server and the database.
 
 ## Start it
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, and free ports 3000 and 5432. Tested with
+You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, and free ports 3000, 4000 and 5432. Tested with
 Docker 29 and Compose 5.8. Docker older than version 25 will not work.
 
 ```sh
@@ -23,7 +23,7 @@ docker compose up --build --wait --detach
 If port 5432 is taken, or Docker says "ports are not available", create a file named `.env` next to `compose.yaml` with the line
 `DB_PORT=15432`, or another free port. Then run the last command again.
 
-This starts PostgreSQL, creates the tables and a demo train, then starts the server. Check it:
+This starts PostgreSQL, creates the tables and a demo train, then starts the server, the worker and the simulated programs outside. Check it:
 
 ```sh
 curl http://127.0.0.1:3000/health
@@ -42,9 +42,16 @@ curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
 ```
 
 The answer holds the coach, the berth, the price in paise and an `id`. On a fresh start, the berth is S1-1. Its status is `held`: the
-berth is Asha's until `holdExpiresAt`, five minutes later. Only a signed message from the payment provider confirms it. That simulated
-provider is still being built, and the worker that ends unpaid holds is not started yet, so for now an unpaid berth stays blocked after its deadline, unless
-you cancel before then.
+berth is Asha's until `holdExpiresAt`, five minutes later. Only a signed message from the payment provider confirms it. Pay the
+simulated provider, with the `id` and the `farePaise` from the answer:
+
+```sh
+curl http://127.0.0.1:4000/pay -d '{"bookingId":"<id>","amountPaise":30000}'
+```
+
+A moment later, the booking is `confirmed`, and the message to Asha is in the simulated inbox at <http://127.0.0.1:4000/passenger-messages>. If you
+don't pay in time, the worker ends the hold, and the berth is free again. A payment that comes too late or has the wrong amount is paid back: see
+<http://127.0.0.1:4000/refunds>. To try that, add `"fails":true`, `"copies":3` or `"afterSeconds":310` to the order.
 
 The `idempotency-key` is a random UUID that the client makes for each booking it wants, and keeps secret. The keys on this page are
 only examples. Send exactly the same request again: you get the same booking, not a second one. If you don't know whether
@@ -72,7 +79,7 @@ curl http://127.0.0.1:3000/bookings/<id>
 curl -X POST http://127.0.0.1:3000/bookings/<id>/cancel
 ```
 
-Stop everything with `docker compose down`. Add `--volumes` to delete the bookings as well.
+Stop everything with `docker compose down`. Until then, Docker starts every program again that crashes. Add `--volumes` to delete the bookings as well.
 
 ## Work on it
 
@@ -83,6 +90,7 @@ You also need [Node.js](https://nodejs.org/en/download) 24.24 or a later 24.x ve
 | `npm ci` | Installs the exact pinned packages |
 | `npm test` | Starts the database if needed, then runs the tests in separate databases. The database keeps running afterwards |
 | `npm run test:invariants -- 5000` | Tries 5,000 random sequences of holds, payments, expiries and cancellations, and looks for a berth sold twice |
+| `node tests/smoke.ts` | Follows one booking through the running service, from the hold to the refund |
 | `npm run bench` | Compares five ways to handle buyers who race for the same berths. Takes about 6 minutes |
 | `npm run lint` | Looks for common mistakes, such as a forgotten `await` |
 | `npm run typecheck` | Checks the types |

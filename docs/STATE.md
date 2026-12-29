@@ -24,10 +24,9 @@
 
 ## Next
 
-- Gate 3, built so far: holds with a price and a deadline, payments that confirm them or are marked for a refund, and the worker that ends
-  overdue holds, pays refunds back and tells passengers. Next: the simulated outside world, the waitlist, the chaos run.
-- **Do not deploy yet:** the one-command start does not run the worker, because there is nobody yet to receive its messages and refunds. So
-  unpaid holds still block their berths there.
+- Gate 3, built so far: holds with a price and a deadline, payments that confirm them or are marked for a refund, the worker that ends
+  overdue holds, pays refunds back and tells passengers, and the simulated outside world. All of them start with the one command. Next: the
+  waitlist, the chaos run.
 - Akshay accepts or changes the records 0016 to 0020, and the code follows. Then the sign-off of Gates 2 and 3.
 
 ## To settle in later gates
@@ -48,10 +47,13 @@
   Repeating with the same key is safe (SEC-013). The test exists, as a "todo".
 - **Gate 4, overload:** when all 10 database connections stay busy for 2 seconds, the requests that are waiting get a 500. They should
   get a clear "busy, try again".
+- **Gate 4 or 5, a payment provider that is down for long:** the worker keeps trying in 4 lanes, and a try without any answer takes 5 seconds. So
+  it gets through about 48 refunds a minute, and trying 1,000 of them once takes about 21 minutes. They hold up no messages. Once the provider answers
+  again, each refund goes out when its next try is due, at most 5 minutes later. If that is too slow, pause the lanes together.
 - **Gate 4, limits per user (SEC-018):** one client can take every berth on a train. Holds make this worse, because they cost nothing and can be
   renewed. It needs a limit on the active holds of each user, here or at sign-in (Gate 6).
 - **Gate 6, sign-in (SEC-017):** anyone who has a booking's id can read and cancel it, even after it was paid.
-- **Before deploying:** the database passwords and the secrets are public in compose.yaml (SEC-020). What the worker sends is signed but not hidden, so a real
+- **Before deploying:** the simulated provider confirms any booking for whoever can reach port 4000, so it must not go along. The database passwords and the secrets are public in compose.yaml (SEC-020). What the worker sends is signed but not hidden, so a real
   payment provider needs an https address. And nothing decides yet how long passengers' names
   are kept (SEC-018).
 - **Numbers in requests:** nothing converts text from an address into a number, so ids and dates are text (0010). Give every number

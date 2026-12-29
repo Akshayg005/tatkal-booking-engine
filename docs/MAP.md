@@ -9,20 +9,20 @@ The table under the diagram links each box to its code. Updated at the start of 
 once, and a benchmark compares five ways to handle the race.
 
 **Gate 3, being built,** turns a booking into a hold that must be paid in time. So far there are holds with a price and a deadline,
-payments that confirm them, and a worker that ends overdue holds, pays refunds back and tells passengers. Still to come: the simulated
-programs outside, and the waitlist. **Do not deploy it yet:** the one-command start does not run the worker, so there an unpaid berth stays
-blocked after its deadline, and refunds are only written down.
+payments that confirm them, a worker that ends overdue holds, pays refunds back and tells passengers, and simulated programs outside. Still to
+come: the waitlist.
 
 ## Components
 
 ```mermaid
 flowchart LR
   client[Client or CI] -->|hold, read, cancel,<br/>health| server[HTTP server<br/>Fastify, TypeScript]
-  provider[Payment provider<br/>simulated, still to come] -->|signed messages| server
+  client -->|pays| provider[Payment provider<br/>simulated]
+  provider -->|signed messages| server
   server -->|raw SQL through pg,<br/>as a user with few rights| db[(PostgreSQL 18<br/>in Docker)]
   worker[Worker<br/>ends holds, sends messages<br/>and refunds] -->|as another user<br/>with few rights| db
   worker -->|signed refunds| provider
-  worker -->|signed messages| passengers[Messages to passengers<br/>simulated, still to come]
+  worker -->|signed messages| passengers[Messages to passengers<br/>simulated]
   setup[Setup step<br/>before every server start] -->|tables and a demo train,<br/>as the owner| db
 ```
 
@@ -40,6 +40,7 @@ flowchart LR
 | Payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql), [0007-unreadable-payments.sql](../migrations/0007-unreadable-payments.sql) |
 | The rules that a hold ends exactly once, and that a payment is never both used and refunded | The newest version is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
 | Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns are in [0006-worker.sql](../migrations/0006-worker.sql), and its database user is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
+| Payment provider and messages to passengers, both simulated in one program | [outside.ts](../simulated/outside.ts); [start.ts](../simulated/start.ts) starts it with its settings |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
 | Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql). At the end it runs `ANALYZE`, so that PostgreSQL knows how large the tables are. Whoever loads more trains must do that too |
 | Connections to the database | [db.ts](../src/db.ts) |

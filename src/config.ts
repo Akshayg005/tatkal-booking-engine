@@ -51,6 +51,7 @@ export function readSetupConfig(env: NodeJS.ProcessEnv): SetupConfig {
 export interface WorkerConfig {
   databaseUrl: string;
   outside: Outside;
+  healthFile: string | undefined;
 }
 
 /** The settings of the worker. */
@@ -62,7 +63,7 @@ export function readWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
   const secret = env.OUTSIDE_SECRET ?? '';
   if (secret.length < 16) throw new Error('OUTSIDE_SECRET must have at least 16 characters, and must not be the PAYMENT_SECRET.');
   // Without the slash, "refunds" would replace the last part of the path.
-  return { databaseUrl: readDatabaseUrl(env, 'DATABASE_URL'), outside: { url: `${url.origin}${url.pathname.replace(/\/*$/, '/')}`, secret } };
+  return { databaseUrl: readDatabaseUrl(env, 'DATABASE_URL'), outside: { url: `${url.origin}${url.pathname.replace(/\/*$/, '/')}`, secret }, healthFile: env.HEALTH_FILE };
 }
 
 function readNumber(env: NodeJS.ProcessEnv, name: string, normal: number, highest: number): number {

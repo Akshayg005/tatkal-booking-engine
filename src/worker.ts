@@ -1,4 +1,5 @@
 // The second program (0019): it ends holds that nobody paid for, and sends messages and refunds. Several may run at once.
+import { writeFile } from 'node:fs/promises';
 import { readWorkerConfig } from './config.ts';
 import { createPool, surviveLostConnections } from './db.ts';
 import { doJob, expireHolds, type Log } from './jobs.ts';
@@ -9,7 +10,7 @@ import { repeat } from './repeat.ts';
 // lane. Together with ending holds they never need more than the 10 connections of the pool.
 const LANES = 4;
 
-const { databaseUrl, outside } = readWorkerConfig(process.env);
+const { databaseUrl, outside, healthFile } = readWorkerConfig(process.env);
 const pool = createPool(databaseUrl);
 const stopping = new AbortController();
 // The same form as the server's log.
@@ -31,6 +32,8 @@ await Promise.all([
   repeat('ending holds', async () => {
     const { ended, more } = await expireHolds(pool);
     if (ended > 0) log('info', 'holds ended', { ended });
+    // Nobody can ask the worker how it is, so it leaves a sign after each round in which the database answered. compose.yaml looks how old it is.
+    if (healthFile) await writeFile(healthFile, '');
     return more;
   }, options),
   ...(['refund', 'message'] as const).flatMap((kind) => Array.from({ length: LANES }, () =>

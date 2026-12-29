@@ -1,0 +1,119 @@
+// Simulated: the payment provider, and the service that passes our messages on to passengers. No real money moves. Everything is kept
+// in memory, so this program forgets it all when it stops. A real one must keep the ids that it has seen.
+import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { isSigned, signMessage } from '../src/payment-signature.ts';
+
+export interface OutsideOptions {
+  serverUrl: string; // Where our server receives payment messages.
+  paymentSecret: string; // Signs what the provider tells our server.
+  outsideSecret: string; // Proves that refunds and messages come from our worker.
+}
+
+/** What a buyer can ask the provider for. Normally the payment works, and our server hears of it once and at once. */
+interface Order {
+  bookingId: string;
+  amountPaise: number;
+  fails?: boolean;
+  copies?: number; // How often our server is told, all at the same moment.
+  afterSeconds?: number; // Until our server is told.
+}
+
+type Event = { eventId: string } & Record<string, unknown>;
+
+const LONGEST_REQUEST = 4_096; // Bytes.
+
+export function buildOutside({ serverUrl, paymentSecret, outsideSecret }: OutsideOptions): http.Server {
+  const payments: (Order & { paymentId: string; told: number })[] = [];
+  const inbox = { '/refunds': new Map<string, Event>(), '/passenger-messages': new Map<string, Event>() };
+  const repeats = { '/refunds': 0, '/passenger-messages': 0 };
+
+  /** Tells our server about a payment, again and again until it says yes, as real providers do. */
+  async function tell(payment: (typeof payments)[number]): Promise<void> {
+    const { paymentId, bookingId, amountPaise, fails = false } = payment;
+    const body = JSON.stringify({ type: fails ? 'payment.failed' : 'payment.succeeded', paymentId, bookingId, amountPaise });
+    for (let pause = 100; server.listening; pause = Math.min(pause * 2, 5_000)) {
+      try {
+        const response = await fetch(new URL('/payments/messages', serverUrl), {
+          method: 'POST', headers: { 'content-type': 'application/json', 'payment-signature': signMessage(paymentSecret, body) }, body,
+          signal: AbortSignal.timeout(5_000),
+        });
+        await response.body?.cancel();
+        if (response.ok) {
+          payment.told += 1;
+          return;
+        }
+        console.log(`our server answered ${response.status} to payment ${paymentId}`);
+      } catch (error) {
+        console.log(`our server did not answer to payment ${paymentId}: ${String(error)}`);
+      }
+      await sleep(pause, undefined, { ref: false });
+    }
+  }
+
+  function pay(order: Order): { paymentId: string } {
+    const payment = { ...order, paymentId: randomUUID(), told: 0 };
+    payments.push(payment);
+    void sleep((order.afterSeconds ?? 0) * 1_000, undefined, { ref: false })
+      .then(() => Promise.all(Array.from({ length: order.copies ?? 1 }, () => tell(payment))));
+    return { paymentId: payment.paymentId };
+  }
+
+  /** Whoever gets the same event twice does it once, but says yes both times. */
+  function receive(path: keyof typeof inbox, event: Event): { eventId: string } {
+    if (inbox[path].has(event.eventId)) repeats[path] += 1;
+    else inbox[path].set(event.eventId, event);
+    return { eventId: event.eventId };
+  }
+
+  /** Returns the status and the answer. */
+  function answer(method: string, path: string, signature: unknown, body: Buffer): [number, object] {
+    if (path === '/refunds' || path === '/passenger-messages') {
+      // The ids are in the order of the events, whatever order they arrived in. So the last message about a booking is the one that counts.
+      if (method === 'GET') return [200, { items: [...inbox[path].values()].sort((a, b) => (a.eventId < b.eventId ? -1 : 1)), repeats: repeats[path] }];
+      if (!isSigned(outsideSecret, body, signature)) return [401, { error: 'wrong_signature' }];
+      const event = readJson(body);
+      return typeof event?.eventId === 'string' ? [200, receive(path, event as Event)] : [400, { error: 'bad_request' }];
+    }
+    if (method === 'GET' && path === '/payments') return [200, { items: payments }];
+    if (method === 'GET' && path === '/health') return [200, { status: 'ok' }];
+    if (method === 'POST' && path === '/pay') {
+      const order = readJson(body);
+      return isOrder(order) ? [202, pay(order)] : [400, { error: 'bad_request', message: 'Send bookingId and amountPaise.' }];
+    }
+    return [404, { error: 'not_found' }];
+  }
+
+  const server = http.createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    let length = 0;
+    request.on('data', (chunk: Buffer) => {
+      length += chunk.length;
+      if (length > LONGEST_REQUEST) request.destroy();
+      else chunks.push(chunk);
+    });
+    request.on('end', () => {
+      const [status, said] = answer(request.method ?? '', request.url ?? '', request.headers.signature, Buffer.concat(chunks));
+      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(said));
+    });
+  });
+  return server;
+}
+
+function readJson(body: Buffer): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(body.toString('utf8'));
+    return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isOrder(order: Record<string, unknown> | undefined): order is Record<string, unknown> & Order {
+  if (!order) return false;
+  const { bookingId, amountPaise, fails = false, copies = 1, afterSeconds = 0 } = order;
+  const within = (value: unknown, lowest: number, highest: number) => typeof value === 'number' && value >= lowest && value <= highest;
+  return typeof bookingId === 'string' && Number.isInteger(amountPaise) && within(amountPaise, 1, 2_147_483_647)
+    && typeof fails === 'boolean' && Number.isInteger(copies) && within(copies, 1, 10) && within(afterSeconds, 0, 3_600);
+}

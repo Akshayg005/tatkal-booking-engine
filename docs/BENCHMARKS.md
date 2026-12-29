@@ -7,6 +7,10 @@ All load is simulated.
 
 One laptop, described in [SPEC.md](SPEC.md#hardware-and-load).
 
+Since 2026-12-29 compose.yaml limits the database to 2 of the 8 logical cores and 1 GB of memory. **All results below were measured before that, without a
+limit,** and before a booking became a hold (Gate 3). So the same commands now give other numbers. The benchmark prints the limits
+that it ran with. Gate 4 measures everything again.
+
 ## Results
 
 | Date | Gate | What was measured | Result | Hardware | Commit | Command |

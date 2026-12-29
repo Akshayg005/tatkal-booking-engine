@@ -33,7 +33,7 @@ Our own table. The jobs are in the outbox already, so a queue would only be a se
 - **Done jobs** are marked, not deleted, and the database refuses to open one again. Clearing them out is left for Gate 6.
 
 The worker is a second program, `src/worker.ts`, from the same image as the server. It also ends holds (0016). It can be stopped and
-started on its own, and several may run at once.
+started on its own, and several may run at once. Docker starts it again after a crash, and it stops by itself if it hangs.
 
 ## Akshay's reasoning
 

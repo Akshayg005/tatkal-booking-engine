@@ -29,11 +29,8 @@ jobs:
         run: docker compose up --build --wait --detach
       - name: Ask the running server if it is healthy
         run: curl --fail-with-body http://127.0.0.1:3000/health
-      - name: Book a berth on the demo train
-        run: >
-          curl --fail-with-body http://127.0.0.1:3000/bookings -H "content-type: application/json"
-          -H "idempotency-key: 0b4f9c1e-6a53-4f0e-9d1c-2f1f5f0c7a01"
-          -d '{"train":"99001","date":"2030-01-01","class":"SL","from":"NDLS","to":"PRYJ","passengerName":"CI"}'
+      - name: Follow one booking from the hold to the refund
+        run: node tests/smoke.ts
       - name: Show the logs if something failed
         if: failure()
         run: docker compose logs

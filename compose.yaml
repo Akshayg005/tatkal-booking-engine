@@ -10,6 +10,7 @@ x-freedoms: &few-freedoms
   security_opt: ["no-new-privileges:true"]
   mem_limit: 512m
   pids_limit: 100
+  cpus: 1
 
 services:
   db:
@@ -24,6 +25,10 @@ services:
       POSTGRES_PASSWORD: local-only
       POSTGRES_DB: booking
     ports: ["127.0.0.1:${DB_PORT:-5432}:5432"]
+    # Leaves something of the laptop for the server, the load tool and whoever is using it.
+    cpus: 2
+    mem_limit: 1g
+    restart: unless-stopped # After a restart, Docker starts everything at once, so all programs must survive a database that is not ready.
     volumes: ["pgdata:/var/lib/postgresql"]
     logging: *small-logs
     healthcheck:
@@ -54,6 +59,7 @@ services:
     init: true # Passes the stop signal on to Node, so shutdown is clean.
     # Our server needs up to 8 seconds. Without this line, Docker was seen to kill it after about 4.
     stop_grace_period: 10s
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgres://booking_app:local-only-app@db:5432/booking
       HOST: 0.0.0.0
@@ -67,6 +73,56 @@ services:
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+
+  # Ends unpaid holds, and sends refunds and messages. More of them may run at once: docker compose up --scale worker=2
+  worker:
+    build: .
+    image: tatkal-booking-engine
+    command: ["node", "src/worker.ts"]
+    init: true
+    stop_grace_period: 10s # The job in progress needs up to 8 seconds.
+    restart: unless-stopped # It also exits by itself if it hangs.
+    environment:
+      DATABASE_URL: postgres://booking_worker:local-only-worker@db:5432/booking
+      OUTSIDE_URL: http://outside:4000
+      # Proves to the programs outside that a refund comes from us. Never the PAYMENT_SECRET.
+      OUTSIDE_SECRET: local-only-outside-secret
+      HEALTH_FILE: /tmp/healthy
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    tmpfs: ["/tmp:size=1m,mode=1777"]
+    logging: *small-logs
+    <<: *few-freedoms
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(Date.now() - fs.statSync('/tmp/healthy').mtimeMs < 15000 ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+
+  # Simulated: the payment provider, and the service that passes messages to passengers. It forgets everything when it stops.
+  outside:
+    build: .
+    image: tatkal-booking-engine
+    command: ["node", "simulated/start.ts"]
+    init: true
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      SERVER_URL: http://app:3000
+      PAYMENT_SECRET: local-only-payment-secret
+      OUTSIDE_SECRET: local-only-outside-secret
+    ports: ["127.0.0.1:4000:4000"]
+    logging: *small-logs
+    <<: *few-freedoms
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
       timeout: 5s
       retries: 3
       start_period: 30s

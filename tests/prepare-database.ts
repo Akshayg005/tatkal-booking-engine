@@ -5,7 +5,7 @@ import { asOwner } from './trains.ts';
 
 // races.test.ts locks whole tables, which would hold up tests in other files if they shared a database. worker.test.ts would end
 // their holds and take their jobs.
-for (const name of ['booking_test', 'booking_test_races', 'booking_test_worker']) {
+for (const name of ['booking_test', 'booking_test_races', 'booking_test_worker', 'booking_test_outside']) {
   await asOwner(async (owner) => {
     await owner.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
     await owner.query(`CREATE DATABASE ${name}`);
