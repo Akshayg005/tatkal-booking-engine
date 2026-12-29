@@ -43,8 +43,9 @@ curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
 The answer holds the coach, the berth and an `id`. On a fresh start, the berth is S1-1.
 
 The `idempotency-key` is a random UUID that the client makes for each booking it wants, and keeps secret. The keys on this page are
-only examples. Send exactly the same request again: you get the same booking, not a second one. After an error of ours (5xx), the
-answer "please send the same request again", or no answer at all, always repeat with the same key, because the berth may have been sold.
+only examples. Send exactly the same request again: you get the same booking, not a second one. To try again, for
+whatever reason, repeat it with the same key: after an error of ours (5xx), or no answer at all, the berth may have been sold, and
+even after "sold out" or "just sold", an earlier copy of the request may still be on its way.
 
 Now book the rest of the journey, from PRYJ to DDU, for someone else:
 

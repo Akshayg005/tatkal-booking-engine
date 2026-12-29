@@ -125,6 +125,21 @@ test('I3: one key for different journeys at the same moment books one of them, a
   }
 });
 
+test('I3: one key for two names never hands over the other booking, also after a second of lost races', async (t) => {
+  const { train, send, saved } = await setUp(t, 5);
+  const key = randomUUID();
+  const answers = await asOwner(async (stranger) => {
+    await beginSale(stranger, train);
+    const both = [send(key), send(key, { passengerName: 'Ravi' })];
+    await untilWaiting(stranger, 2);
+    await sleep(1100);
+    await stranger.query('ROLLBACK'); // One of them gets the berth. The other one finds that booking with its last look.
+    return Promise.all(both);
+  });
+  const [id] = await saved(key);
+  assert.deepEqual(answers.sort(), [`201 ${id}`, '422 key_reused']);
+});
+
 test('I3: when the connection dies between saving and answering, the error is a 500 and a repeat gets the booking', async (t) => {
   const wire = await openWire(t);
   const pool = createPool(wire.url);

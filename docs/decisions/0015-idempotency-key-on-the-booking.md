@@ -29,7 +29,7 @@ A unique rule, `one_booking_per_key`, has the last word, as for I1.
 | The same request again | 201 with the same booking. If it has been cancelled since then, it says so |
 | Two copies at the same moment | The second one waits for the first and then gets the same booking |
 | The same key for a different journey, class or name | 422 `key_reused`, and nothing is booked |
-| The first request was refused | Nothing was stored, so a repeat simply tries again. After `just_sold`, keep the key too: another copy may still be on its way |
+| The first request was refused | Nothing was stored, so a repeat simply tries again. After `just_sold` or `sold_out`, repeat with the same key too: an earlier copy may still be on its way, and book if a berth becomes free |
 | Our server gave a 500, or no answer came | The berth may be sold. Repeating with the same key gives the booking, or makes it |
 
 - **Keys never expire.** They live as long as the booking does, so even a very late repeat is safe.

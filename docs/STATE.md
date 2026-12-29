@@ -40,7 +40,8 @@ safety run, the reviews and the sign-off. Gates 0 and 1 are signed off.
   with 720 berths, that was 719 of them.
 - **Gate 4, one stuck sale:** everybody tries the first free berth first. If a sale of it hangs for more than 2 seconds, all of them get a
   500, although other berths are free. A shorter limit for waiting (`lock_timeout`) and then another berth would help. The test exists, as a "todo".
-- **Gate 4, long waits:** every wait has its own limit, but together they can pass the 5 seconds after which a shutdown cuts a request off.
+- **Gate 4, long waits:** before the answer `just_sold`, the server looks for the key once more. If every connection is busy, that look
+  fails, and the buyer gets a 500 instead. And every wait has its own limit, but together they can pass the 5 seconds after which a shutdown cuts a request off.
   Repeating with the same key is safe (SEC-013). The test exists, as a "todo".
 - **Gate 4, overload:** when all 10 database connections stay busy for 2 seconds, the requests that are waiting get a 500. They should
   get a clear "busy, try again".
