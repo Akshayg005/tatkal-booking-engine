@@ -26,6 +26,8 @@ Seventh audit: 2026-12-27, on commit `0dc0aff`. It re-tested SEC-022, and checke
 Eighth audit: 2026-12-29, on commit `58e12e8`, the races and repeated requests of Gate 2. It re-tested SEC-013, added SEC-024 and SEC-025, and
 notes at SEC-003, SEC-015, SEC-017, SEC-018 and SEC-020 say what Gate 2 changes there. SEC-005, SEC-008 and SEC-009 do not change. Migration 0003, the new
 `DB_PORT` setting and the benchmark were checked without a finding of their own.
+Ninth audit: 2026-12-29, on commit `33c7870`, the fixes for repeated requests. It re-tested SEC-013, SEC-024 and SEC-025, and checked the hidden headers,
+the README and the new benchmark step in CI, without a new finding.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -253,7 +255,7 @@ For fixed findings, the location and evidence describe the code as it was before
 
 ### SEC-013: a request still running 5 seconds into a shutdown loses its answer, but its work goes on
 
-- **Severity:** Low (Medium once deployed, or once there are payments)
+- **Severity:** Low (also once deployed; to be rated again when there are payments)
 - **Status:** open
 - **Location:** `src/app.ts` line 50
 - **Evidence:** In a throwaway app, a 6.5 s request was running when the app closed. Its client was cut off after 5.2 s with
@@ -282,6 +284,12 @@ For fixed findings, the location and evidence describe the code as it was before
   - What a **new** key does: it sells a second berth. The first one stays sold, and only the old key can still find it. If the client has lost
     that key, nobody can cancel the booking, and it never expires. The same happens if the client corrects the name after a 500: the old key then
     gives 422 with the advice to use a new key. Our 500 answer does not say "repeat with the same key"; only the README does.
+- **Re-tested:** 2026-12-29, ninth audit. The harm is gone for bookings, but the finding stays open for its first half: a request can still take longer than 5 s.
+  - Still there: the server shut down 0.3 s after a booking arrived, and the client was cut off after 5.3 s without an answer. The booking was
+    saved. A repeat at the next server gave that booking, and there was one row. Shorter waits are planned for Gate 4.
+  - Fixed: saving took 4 s, the client got a 500 after 2.6 s, and a repeat **during** the save now got the booking. With a save of 6.5 s, the first
+    two copies got a 500 and the next two the booking. Hang-ups and a killed connection also ended with one berth per key.
+  - Our 500 answer still does not say "repeat with the same key". The README does.
 
 ### SEC-014: an answer sent as text skips the check for undeclared fields
 
@@ -508,7 +516,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-024: a repeated request can hear "other buyers were faster" about its own booking
 
 - **Severity:** Low (Medium once deployed, or once there are payments)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/bookings.ts` lines 48 to 55
 - **Evidence:** A copy of a request waits until the first copy is saved, and then has to look again to find that booking. It does so only if less than
   a second has passed. In a test database where saving took 1.5 s, the second copy got `409 just_sold`, "Other buyers were faster. Please try again.",
@@ -519,7 +527,14 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Suggested fix:** Before answering `just_sold`, look for the key once more, and if it has a booking, run the normal try again. Tested in a copy: the second
   copy then got the booking, a different name still got `key_reused`, and with 300 buyers nobody heard a wrong `just_sold`. Also say in the README and in
   the message that a repeat after `just_sold` keeps its key. Add a test with a save of 1.5 s.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, ninth audit, fixed.
+  - With a save of 1.5 s, the second copy got the booking 3 times out of 3. The last look never books: a different name got `key_reused`, and a
+    cancelled booking came back as cancelled, with one row.
+  - In 405 pairs of copies that kept losing races on purpose, the last look found the booking 17 times that would have been a wrong `just_sold` before.
+  - A copy can still be refused while the other one is running and books a moment later. In all 235 such cases that were timed (2 `just_sold`, 233
+    `sold_out`), the refusal came first, so it was true when it was given. With 300 buyers who each sent two copies, this happened to 2 of 3,000 requests
+    whose order was not recorded, and to none of the next 16,800.
+  - For this, the client must keep its key. The `just_sold` message says so. For `sold_out` only the README does, since commit `acea610`.
 
 ### SEC-025: whoever knows a booking's key and details gets its id
 
@@ -535,7 +550,11 @@ For fixed findings, the location and evidence describe the code as it was before
   server gives them the booking, and then cancel it.
 - **Suggested fix:** Now: say in the README that a key must be random and kept secret, let its example make a new one, and refuse keys that are not UUID
   version 4 or 7. With sign-in (Gate 6): make the key unique per user, and look it up by user and key together, so that another user's key looks unused.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, ninth audit. The part for now is fixed, and the finding stays open for sign-in (Gate 6).
+  - Fixed: the README asks for a random, secret key. The keys of all zeros, all ones and all `f`, and UUID versions 1, 5 and 6, get a 400. Versions 4 and 7 work, and
+    capital letters count as the same key.
+  - Still there: `00000000-0000-4000-8000-000000000001` is accepted, because the server cannot see whether a key is random. A second client with the key and
+    the details still got the id and cancelled the booking. Wrong guesses still cost nothing: 247 in 5 s over one connection. Keys are not in the server's log.
 
 <!-- Format for each finding:
 

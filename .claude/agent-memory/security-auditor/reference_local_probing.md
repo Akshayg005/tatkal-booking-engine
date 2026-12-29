@@ -38,3 +38,6 @@ metadata:
 - Never use the README's example keys to create a booking in the running service. Keys never expire, so the README's example would then answer
   "cancelled" for ever.
 - Do not count log hits with Git Bash's `grep -ciFf`: it printed nothing at all. Use Node, and search for a control string that must be there.
+- Commits can land during an audit. Compare HEAD and the times of the files in src before and after the tests, and say which commit the tests ran on.
+- A refusal for a key that has a booking at the end is not a bug by itself: the other copy may have booked later. Record when each look began and
+  when the twin was saved. Saves of 0.3 s with a few free berths cause many lost races; crowding alone rarely does.
