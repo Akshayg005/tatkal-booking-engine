@@ -6,7 +6,7 @@ import { NO_FIELDS } from '../../src/route-rules.ts';
 import { appForTest } from '../helpers.ts';
 
 const SECRET = 'password=hunter2';
-const hidden = { error: 'internal_error', message: 'Something went wrong on our side.' };
+const hidden = { error: 'internal_error', message: 'Something went wrong on our side. If you send the request again, keep its idempotency-key.' };
 const ok = { type: 'object', additionalProperties: false, properties: { berth: { type: 'integer' } } };
 const secretError = (extra: object = {}) => Object.assign(new Error(SECRET), extra);
 

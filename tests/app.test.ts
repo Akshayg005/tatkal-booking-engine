@@ -86,7 +86,7 @@ test('an internal error is hidden from the client', async (t) => {
   });
   const response = await app.inject({ method: 'GET', url: '/boom' });
   assert.equal(response.statusCode, 500);
-  assert.deepEqual(response.json(), { error: 'internal_error', message: 'Something went wrong on our side.' });
+  assert.deepEqual(response.json(), { error: 'internal_error', message: 'Something went wrong on our side. If you send the request again, keep its idempotency-key.' });
 });
 
 test('an unknown address answers 404 in the same shape as other errors', async (t) => {

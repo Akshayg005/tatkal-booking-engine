@@ -1,7 +1,9 @@
 import type { Socket } from 'node:net';
 import type { FastifyError, FastifyInstance, FastifyReply } from 'fastify';
 
-const INTERNAL_ERROR = JSON.stringify({ error: 'internal_error', message: 'Something went wrong on our side.' });
+const INTERNAL_ERROR = JSON.stringify({
+  error: 'internal_error', message: 'Something went wrong on our side. If you send the request again, keep its idempotency-key.',
+});
 
 /** Makes every error answer look the same, and keeps the details of our own failures in the log. */
 export function addErrorHandling(app: FastifyInstance): void {

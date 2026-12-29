@@ -53,7 +53,7 @@ const bookingId = {
 const REFUSALS: Record<BookingRefusal, { status: number; message: string }> = {
   no_such_train: { status: 404, message: 'This train does not run on this date.' },
   no_such_journey: { status: 400, message: 'This train does not go from the first station to the second.' },
-  sold_out: { status: 409, message: 'No berth in this class is free for the whole journey.' },
+  sold_out: { status: 409, message: 'No berth in this class is free for the whole journey. If you ask again, keep the same key.' },
   just_sold: { status: 409, message: 'Other buyers were faster. Please send the same request again, with the same key.' },
   key_reused: { status: 422, message: 'This key was used for a different booking. Use a new key for every booking.' },
 };

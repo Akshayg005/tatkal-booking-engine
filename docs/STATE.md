@@ -33,8 +33,8 @@ safety run, the reviews and the sign-off. Gates 0 and 1 are signed off.
 - **Several berths in one booking:** a transaction that takes more than one berth can run into a deadlock (0009), so it must always take
   them in the same order. PostgreSQL's report on who waited for whom is hidden by our log settings (`log_error_verbosity` in
   compose.yaml).
-- **Clients that lose an answer:** they are safe only if they repeat with the same key. The README says so, but our own error answers
-  do not.
+- **Clients that lose an answer:** they are safe only if they repeat with the same key. The README and our error answers say so, but
+  whoever loses the key cannot find or cancel the booking (SEC-013). Sign-in (Gate 6) should list a user's own bookings.
 - **Gate 4, races:** "rule and retry" and the lock on one berth race again in the big rush, through the whole server (0013).
 - **Gate 4, finding a berth:** on a nearly full train the search looks at every sold berth first. In the query plan demo, on a train
   with 720 berths, that was 719 of them.
