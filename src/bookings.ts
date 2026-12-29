@@ -1,6 +1,9 @@
 import type { ClientBase, Pool } from 'pg';
+import { Busy } from './db.ts';
 
 const RETRY_FOR = 1000; // Milliseconds. No new try starts later than this.
+// A shutdown cuts off whatever takes 5 seconds (SEC-013). So no step starts that could end later: 4.9 seconds, minus the longest time that the limits in db.ts allow it.
+const LAST_START = { sales: 2_900, buyers: 1_900 };
 export const HOLD_SECONDS = 300; // How long a buyer has to pay, unless the settings say otherwise (0016).
 
 export interface NewBooking {
@@ -53,31 +56,55 @@ const DESCRIBE_BOOKING = `
  * The buyer now has holdSeconds to pay.
  * If no berth is free and the buyer wants to wait, they join the waitlist (0020).
  * A key that already has a booking gives that booking again, so sending a request twice never books twice (I3).
+ * "line" has the connections for joining the waitlist, which can take longer (0024).
  * Only the benchmark passes tryOnce, to compare other ways to handle the race.
  */
 export async function book(
-  pool: Pool, wanted: NewBooking, key: string, { holdSeconds = HOLD_SECONDS, tryOnce = tryToBook } = {},
+  pool: Pool, wanted: NewBooking, key: string, { holdSeconds = HOLD_SECONDS, line = pool, tryOnce = tryToBook } = {},
 ): Promise<Booking | BookingRefusal> {
+  const start = performance.now();
+  const checkTime = (kind: keyof typeof LAST_START) => {
+    if (performance.now() - start > LAST_START[kind]) throw new Busy();
+  };
+  const attempt = async (choice: 'first' | 'random') => {
+    checkTime('sales');
+    const client = await pool.connect();
+    let broken: Error | undefined;
+    try {
+      return await tryOnce(client, journey as Journey, wanted, key, choice, holdSeconds);
+    } catch (error) {
+      // Somebody else's sale of this berth, or a copy of this request, takes too long. Nothing was saved, so this is a lost race like any other.
+      if ((error as { code?: string }).code === '55P03') return 'just_sold';
+      broken = error as Error;
+      throw error;
+    } finally {
+      client.release(broken); // Keeps the connection after a lost race. pool.query() would close it after every error, and open a new one when time is shortest.
+    }
+  };
   const journey = await findJourney(pool, wanted);
   if (typeof journey === 'string') return journey;
   const deadline = performance.now() + RETRY_FOR; // Only now, because findJourney may have waited for a free connection.
-  let result = await tryOnce(pool, journey, wanted, key, 'first', holdSeconds);
+  let result = await attempt('first');
   while (performance.now() < deadline) {
-    if (result === 'just_sold') result = await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
+    if (result === 'just_sold') result = await attempt('random');
     else if (result === 'sold_out' && wanted.waitlist) {
       // Without a place in line, a berth has become free. Joining may have waited for a long time, so this look does not depend on the time that is left.
-      result = await joinLine(pool, journey, wanted, key) ?? await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
+      checkTime('buyers');
+      result = await joinLine(line, journey, wanted, key) ?? await attempt('random');
     } else break;
   }
   if (result === 'sold_out' && wanted.waitlist) result = 'just_sold'; // They would have waited, so tell them to try again.
   // The faster buyer may have been a copy of this very request. Then this last try finds its booking, and books nothing.
-  if (result === 'just_sold' && await hasBooking(pool, key)) result = await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
+  if (result === 'just_sold') {
+    checkTime('sales');
+    if (await hasBooking(pool, key)) result = await attempt('random');
+  }
   return result;
 }
 
 /** One look and one try. "just_sold" means that a berth was free when we looked, but not when we booked. */
 export async function tryToBook(
-  database: Pool | ClientBase, journey: Journey, wanted: NewBooking, key: string, choice: 'first' | 'random', holdSeconds: number,
+  database: ClientBase, journey: Journey, wanted: NewBooking, key: string, choice: 'first' | 'random', holdSeconds: number,
 ): Promise<Booking | BookingRefusal> {
   const { rows } = await database.query<Partial<Row> & { reused: boolean; sawFreeBerth: boolean }>(`
     WITH earlier AS (

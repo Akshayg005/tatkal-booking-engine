@@ -4,17 +4,17 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Client, Pool } from 'pg';
+import type { Client } from 'pg';
 import { buildApp } from '../../src/app.ts';
 import type { Booking } from '../../src/bookings.ts';
-import { createPool } from '../../src/db.ts';
-import { DATABASE_URL, PAYMENT_SECRET } from '../helpers.ts';
+import { createPool, createPools } from '../../src/db.ts';
+import { DATABASE_URL, PAYMENT_SECRET, allFrom, patientPools } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 import { openWire } from './support.ts';
 
 /** A train from A to D, a way to send a booking with a key of our choice, and a look at what was really saved. */
-async function setUp(t: TestContext, berths: number, pool: Pool = createPool(DATABASE_URL)) {
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: false });
+async function setUp(t: TestContext, berths: number, pools = createPools(DATABASE_URL)) {
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools, logger: false });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B', 'C', 'D'], berths });
   const send = async (key: string, change: object = {}) => {
@@ -58,7 +58,7 @@ async function untilWaiting(stranger: Client, count: number): Promise<void> {
 }
 
 test('I3: a copy that waited for more than a second gets the booking of its key, not "just sold"', async (t) => {
-  const { train, send, saved } = await setUp(t, 5);
+  const { train, send, saved } = await setUp(t, 5, patientPools());
   const key = randomUUID();
   const answers = await asOwner(async (stranger) => {
     await beginSale(stranger, train);
@@ -87,7 +87,7 @@ test('I3: a repeat of a saved booking does not have to wait for the sale of anot
   assert.equal(repeat, first);
 });
 
-test('one sale that is stuck does not turn buyers away while other berths are free', { todo: 'Gate 4, see docs/STATE.md' }, async (t) => {
+test('one sale that is stuck does not turn buyers away while other berths are free', async (t) => {
   const { train, send } = await setUp(t, 20);
   const answers = await asOwner(async (stuck) => {
     await beginSale(stuck, train);
@@ -99,7 +99,7 @@ test('one sale that is stuck does not turn buyers away while other berths are fr
 });
 
 test('I3: copies that go for different berths at the same moment sell one berth, and all get it', async (t) => {
-  const { train, send, sold } = await setUp(t, 60);
+  const { train, send, sold } = await setUp(t, 60, patientPools());
   for (let round = 1; round <= 5; round += 1) {
     const key = randomUUID();
     const answers = await asOwner(async (stranger) => {
@@ -126,7 +126,7 @@ test('I3: one key for different journeys at the same moment books one of them, a
 });
 
 test('I3: one key for two names never hands over the other booking, also after a second of lost races', async (t) => {
-  const { train, send, saved } = await setUp(t, 5);
+  const { train, send, saved } = await setUp(t, 5, patientPools());
   const key = randomUUID();
   const answers = await asOwner(async (stranger) => {
     await beginSale(stranger, train);
@@ -143,13 +143,15 @@ test('I3: one key for two names never hands over the other booking, also after a
 test('I3: when the connection dies between saving and answering, the error is a 500 and a repeat gets the booking', async (t) => {
   const wire = await openWire(t);
   const pool = createPool(wire.url);
-  const { send, saved, sold } = await setUp(t, 3, pool);
-  const query = pool.query.bind(pool) as (...args: unknown[]) => unknown;
+  const { send, saved, sold } = await setUp(t, 3, allFrom(pool));
   let cutting = true;
-  pool.query = ((...args: unknown[]) => {
-    if (cutting && String(args[0]).includes('INSERT INTO bookings')) wire.freeze(true); // The answer will not arrive.
-    return query(...args);
-  }) as typeof pool.query;
+  pool.on('connect', (client) => {
+    const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+    client.query = ((...args: unknown[]) => {
+      if (cutting && String(args[0]).includes('INSERT INTO bookings')) wire.freeze(true); // The answer will not arrive.
+      return query(...args);
+    }) as typeof client.query;
+  });
 
   const key = randomUUID();
   const first = send(key);

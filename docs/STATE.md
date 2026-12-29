@@ -30,8 +30,9 @@
   The length of a line no longer matters for freeing a berth, and a class whose holds cannot be ended no longer holds up the other trains.
   The server and the worker refuse to run on tables that are older than their version, and the server and the simulated provider answer only under their own names.
   Next: whatever the security audit and the adversary find in the latest changes. The demos are ready.
-- Gate 4, in this order: what needs no measurement (a stuck sale, "busy" instead of an error 500, separate connections), the load tool, a rush without a waiting room,
-  the waiting room, and then only what the profile shows.
+- Gate 4, built so far: database connections of their own for sales, other requests of buyers, payments and `/health` (SEC-003), `503` with `busy` instead of an error 500 when
+  none is free, and a sale that is stuck no longer holds up other buyers.
+  Next: the load tool, a rush without a waiting room, the waiting room, and then only what the profile shows.
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates
@@ -45,13 +46,6 @@
 - **Gate 4, finding a berth:** on a nearly full train the search looks at every sold berth first. In the query plan demo, on a train
   with 720 berths, that was 719 of them. It is about ten times slower still while PostgreSQL does not know how large the tables are. The setup step
   tells it (`ANALYZE`), and whatever loads trains or a large number of bookings later must do the same.
-- **Gate 4, one stuck sale:** everybody tries the first free berth first. If a sale of it hangs for more than 2 seconds, all of them get a
-  500, although other berths are free. A shorter limit for waiting (`lock_timeout`) and then another berth would help. The test exists, as a "todo".
-- **Gate 4, long waits:** before the answer `just_sold`, the server looks for the key once more. If every connection is busy, that look
-  fails, and the buyer gets a 500 instead. And every wait has its own limit, but together they can pass the 5 seconds after which a shutdown cuts a request off.
-  Repeating with the same key is safe (SEC-013). The test exists, as a "todo".
-- **Gate 4, overload:** when all 10 database connections stay busy for 2 seconds, the requests that are waiting get a 500. They should
-  get a clear "busy, try again".
 - **Gate 4 or 5, a payment provider that is down for long:** the worker keeps trying in 4 lanes, and a try without any answer takes 5 seconds. So
   it gets through about 48 refunds a minute, and trying 1,000 of them once takes about 21 minutes. They hold up no messages. Once the provider answers
   again, each refund goes out when its next try is due, at most 5 minutes later. If that is too slow, pause the lanes together. One healthy refund behind 40 that
@@ -68,8 +62,6 @@
   are kept (SEC-018). A job that removes old runs must leave their rows in `lines` alone until nobody can book the run any more (0020).
 - **Numbers in requests:** nothing converts text from an address into a number, so ids and dates are text (0010). Give every number
   in a body a maximum, because JSON rounds huge ones.
-- **Gate 4, health under load:** `/health` shares the pool with bookings, so it reports the database as down when the pool is
-  only busy (SEC-003). Payment messages share it too: with 4,000 bookings waiting, two of five got a 500. Keep some connections for payments.
 - **Gate 4, client addresses:** every client is logged with Docker's own address, so limits per address need `trustProxy` first (SEC-015).
 - **Gate 4, logs:** a flood of short requests can still push out older log lines (SEC-009). Needs rate limits, and storage outside the container.
 - **Gate 4, caching:** consider a Redis cache that answers queries while the database restarts. Holds and bookings (I1) must not

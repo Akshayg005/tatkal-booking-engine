@@ -3,14 +3,15 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import type { Booking } from '../src/bookings.ts';
-import { appForTest, withNewKey } from './helpers.ts';
+import { createPools } from '../src/db.ts';
+import { DATABASE_URL, appForTest, patientPools, withNewKey } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 const stations = ['A', 'B', 'C', 'D'];
 
 /** A train from A to D, and short ways to use its bookings through the real routes. */
-async function setUp(t: TestContext, berths: number) {
-  const app = appForTest(t);
+async function setUp(t: TestContext, berths: number, pools = createPools(DATABASE_URL)) {
+  const app = appForTest(t, DATABASE_URL, pools);
   const train = await addTrain({ stations, berths });
   const post = (from: string, to: string, change: object = {}) => app.inject({
     method: 'POST', url: '/bookings', headers: withNewKey(),
@@ -125,7 +126,7 @@ test('an unknown booking is a 404, and an id that is not an id is a 400', async 
 async function bookBehindAnother(t: TestContext, end: 'COMMIT' | 'ROLLBACK', { berths = 1, tryingFor = 0, buyers = 1 } = {}) {
   let clock = 0;
   t.mock.method(performance, 'now', () => clock);
-  const { train, post } = await setUp(t, berths);
+  const { train, post } = await setUp(t, berths, patientPools());
   return asOwner(async (other) => {
     const { rows } = await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await other.query('BEGIN');

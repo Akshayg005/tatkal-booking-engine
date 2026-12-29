@@ -5,10 +5,10 @@ import { buildApp } from '../../src/app.ts';
 import { createPool } from '../../src/db.ts';
 import { NO_FIELDS } from '../../src/route-rules.ts';
 import { portOf } from './support.ts';
-import { PAYMENT_SECRET } from '../helpers.ts';
+import { PAYMENT_SECRET, allFrom } from '../helpers.ts';
 
 const pool = createPool(process.env.DATABASE_URL ?? '');
-const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: false });
+const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false });
 
 app.get('/transaction', { schema: { querystring: NO_FIELDS, response: { 200: NO_FIELDS } } }, async () => {
   const client = await pool.connect();

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { TestContext } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
-import { createPool } from '../src/db.ts';
+import type { Pool } from 'pg';
+import { createPool, createPools, type Pools } from '../src/db.ts';
 import { signMessage } from '../src/payment-signature.ts';
 import type { Payment } from '../src/payments.ts';
 import { DATABASE_SERVER } from './database-server.ts';
@@ -29,9 +30,18 @@ export const DEAD_DATABASE_URL = 'postgres://booking:secret-password@127.0.0.1:1
 /** The header that makes a request a new booking, and not a repeat of an earlier one. */
 export const withNewKey = () => ({ 'idempotency-key': randomUUID() });
 
-/** Builds the real app for one test, and closes it (and its pool) when the test ends. */
-export function appForTest(t: TestContext, databaseUrl = DATABASE_URL): FastifyInstance {
-  const app = buildApp({ pool: createPool(databaseUrl), logger: false, paymentSecret: PAYMENT_SECRET });
+/** One pool for everything, for tests that need it in their own hands. */
+export const allFrom = (pool: Pool): Pools => ({ sales: pool, buyers: pool, payments: pool, health: pool });
+
+/**
+ * Connections on which a sale waits for another one until PostgreSQL gives up after 2 seconds, and not only for 0.2 seconds. For tests in which several
+ * buyers must wait at the same moment. On a slow machine, the first one would have given up before the last one arrives. The real limit is tested in pools.test.ts.
+ */
+export const patientPools = (databaseUrl = DATABASE_URL): Pools => allFrom(createPool(databaseUrl));
+
+/** Builds the real app for one test, and closes it (and its pools) when the test ends. */
+export function appForTest(t: TestContext, databaseUrl = DATABASE_URL, pools = createPools(databaseUrl)): FastifyInstance {
+  const app = buildApp({ pools, logger: false, paymentSecret: PAYMENT_SECRET });
   t.after(() => app.close());
   return app;
 }

@@ -80,6 +80,8 @@ curl http://127.0.0.1:3000/bookings/<id>
 curl -X POST http://127.0.0.1:3000/bookings/<id>/cancel
 ```
 
+If too much is going on at the same moment, the answer is `503 busy`. Send the same request again after a second, with the same key.
+
 ## When the train is sold out
 
 The answer is then `409 sold_out`. To wait for a berth, add `"waitlist": true` to the request. If a berth is free after all, you get it at once. If not, the

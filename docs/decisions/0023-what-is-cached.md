@@ -29,7 +29,8 @@ is nobody to share the answers with.
 
 - **A free berth is never remembered** (I1). Every sale asks the database, and the rule there has the last word (0009).
 - **Nobody is told "sold out" who has a berth.** A repeat after a lost answer must get its booking (I3). So before the answer from memory, the server
-  asks the database for that one key. That is one look into an index, far cheaper than the search for a berth.
+  asks the database for that one key. That is one look into an index, far cheaper than the search for a berth, but still one for nearly every user. If the profile shows that it
+  matters, many keys can be looked up in one question.
 - **Whoever wants to wait for a berth** goes on to the waitlist (0020), and gets no answer from memory.
 - **When the second is over, one request asks for all.** Until its answer is there, the others still hear the old one. Otherwise they would all ask at that same moment,
   which is called a cache stampede. If the one that asks gets a berth, "sold out" is forgotten, and everybody asks again.

@@ -41,6 +41,10 @@ These sizes are starting points, and the measurements decide.
 
 - **A sale waits at most 0.2 seconds for another one** (`lock_timeout`), and then tries a random berth, as after a lost race (0014). Today, one sale that is stuck holds
   up everybody who wants the same berth, until they get an error after 2 seconds. Only the sales pool has this limit: whoever cancels or joins the waitlist has to wait for their turn.
+  A copy of a request that is still being saved waits for the original in the same way. It goes on trying for a second, and then gets the same booking or `just_sold`, which
+  says to send it again with the same key.
+- **No step starts that could not end in time.** Each step has its own limits, but several long steps in a row could pass the 5 seconds after which a shutdown cuts a request off (SEC-013).
+  So before each step the server adds the longest time it can take. If that is too much, the answer is `busy`.
 - **When too many are already waiting for a connection,** the answer is `503` with `busy` at once, instead of an error 500 after 2 seconds.
 
 ## Akshay's reasoning

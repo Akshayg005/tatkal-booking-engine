@@ -5,12 +5,12 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Client } from 'pg';
 import type { Booking } from '../../src/bookings.ts';
-import { appForTest, withNewKey } from '../helpers.ts';
+import { DATABASE_URL, appForTest, patientPools, withNewKey } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 
 /** A train from A to D with one berth, and short ways to use it. */
 async function setUp(t: TestContext) {
-  const app = appForTest(t);
+  const app = appForTest(t, DATABASE_URL, patientPools());
   const train = await addTrain({ stations: ['A', 'B', 'C', 'D'], berths: 1 });
   const buy = (journey: string, passengerName = 'Asha') => app.inject({
     method: 'POST', url: '/bookings', headers: withNewKey(),

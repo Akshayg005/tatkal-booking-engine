@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
+import { refuseWhenBusy } from '../db.ts';
 import { WrongSignature, noticeBadRequests } from '../errors.ts';
 import { isSigned } from '../payment-signature.ts';
 import { isReadable, recordPayment, type Payment } from '../payments.ts';
@@ -50,7 +51,7 @@ export function addPaymentRoutes(app: FastifyInstance, pool: Pool, secret: strin
     });
 
     area.post<{ Body: Message }>('/payments/messages', {
-      schema: { querystring: NO_FIELDS, headers, body: message, response: { 200: received } },
+      schema: { querystring: NO_FIELDS, headers, body: message, response: { 200: received } }, preHandler: refuseWhenBusy(pool),
     }, async (request) => {
       const { type, ...payment } = request.body;
       // A failed payment changes nothing: the hold runs on, and the buyer may try again. So the order of messages does not matter.

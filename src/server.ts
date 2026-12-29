@@ -1,12 +1,12 @@
 import { buildApp } from './app.ts';
 import { stopOnOldTables } from './check-tables.ts';
 import { readConfig } from './config.ts';
-import { createPool } from './db.ts';
+import { createPools } from './db.ts';
 
 const config = readConfig(process.env);
-const pool = createPool(config.databaseUrl);
+const pools = createPools(config.databaseUrl);
 const app = buildApp({
-  pool, logger: { level: config.logLevel },
+  pools, logger: { level: config.logLevel },
   holdSeconds: config.holdSeconds, paymentSecret: config.paymentSecret, allowedHosts: config.allowedHosts,
 });
 
@@ -27,7 +27,7 @@ async function shutdown(signal: string): Promise<void> {
 process.once('SIGTERM', () => void shutdown('SIGTERM'));
 process.once('SIGINT', () => void shutdown('SIGINT'));
 
-await stopOnOldTables(pool, (reason) => {
+await stopOnOldTables(pools.buyers, (reason) => {
   app.log.fatal(reason);
   process.exit(1); // At once, because every request that is answered now could do harm.
 });

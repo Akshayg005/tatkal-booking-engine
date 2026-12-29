@@ -11,11 +11,13 @@ import { DATE, addTrain, asOwner } from '../trains.ts';
 const DATABASE = 'booking_test_races'; // Its own, because allAtOnce locks a whole table.
 const STATIONS = ['A', 'B', 'C', 'D'];
 
-/** Several servers that share the database, each with all 10 of its database connections already open. */
+const SALES = 8; // How many sales one server can work on at the same moment (0024).
+
+/** Several servers that share the database, each with all of its connections for sales already open. */
 async function openServers(t: TestContext, count: number): Promise<FastifyInstance[]> {
   const servers = Array.from({ length: count }, () => appForTest(t, appDatabase(DATABASE)));
   await Promise.all(servers.flatMap((server) =>
-    Array.from({ length: 10 }, () => server.inject({ method: 'GET', url: '/health' }))));
+    Array.from({ length: SALES }, () => buy(server, '00000', 'A', 'B')))); // No such train, but looking for it opens the connections for sales.
   return servers;
 }
 
@@ -31,14 +33,14 @@ async function countAnswers(answers: Promise<{ statusCode: number }>[]): Promise
   return counts;
 }
 
-/** Holds new sales back until everyone is waiting, then lets them all go at the same moment. */
-async function allAtOnce(buyers: number, start: () => Promise<{ statusCode: number }>[]): Promise<Record<string, number>> {
+/** Holds new sales back until this many are waiting, then lets them all go at the same moment. */
+async function allAtOnce(most: number, start: () => Promise<{ statusCode: number }>[]): Promise<Record<string, number>> {
   return asOwner(async (owner) => {
     await owner.query('BEGIN');
     await owner.query('LOCK TABLE bookings IN SHARE MODE'); // Reading goes on, writing waits.
     const counts = countAnswers(start());
     const deadline = Date.now() + 1500; // Less than the 2 seconds after which PostgreSQL gives up on the buyers.
-    for (let waiting = 0; waiting < buyers; await sleep(5)) {
+    for (let waiting = 0; waiting < most; await sleep(5)) {
       if (Date.now() > deadline) throw new Error('gave up waiting for the buyers');
       const { rowCount } = await owner.query("SELECT FROM pg_locks WHERE relation = 'bookings'::regclass AND NOT granted");
       waiting = rowCount ?? 0;
@@ -67,7 +69,8 @@ test('twenty buyers on two servers buy all five berths, and nobody gets a 500', 
   await inRounds(t, 10, async (round) => {
     const servers = await openServers(round, 2);
     const train = await addTrain({ stations: STATIONS, berths: 5 }, DATABASE);
-    const counts = await allAtOnce(20, () => servers.flatMap((server) =>
+    // The other four wait for a connection.
+    const counts = await allAtOnce(2 * SALES, () => servers.flatMap((server) =>
       Array.from({ length: 10 }, () => buy(server, train, 'A', 'D'))));
     assert.deepEqual(counts, { 201: 5, 409: 15 });
   });

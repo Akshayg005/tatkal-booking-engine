@@ -31,7 +31,14 @@ What happens to `POST /bookings`, in this order:
 
 - **Fairness:** first come, first served, by the moment the request reached the server. Asking more often does not help. A turn stays open for a minute after it has
   come, so that nobody can collect numbers now and use them all later. Then a new number is needed.
-- **The ticket is signed** and belongs to one key, so it can be neither made up nor shared. The server remembers no people, only two numbers. 100,000 people
+- **One room for all trains.** What it protects is the database, and all trains share that. So somebody who wants a quiet train waits behind the crowd of the popular one. That should
+  not last: the popular train is full within seconds, and then its crowd hears "sold out" without taking up the database. It is measured: some of the simulated users
+  want another train, and their wait is reported separately. If it is long, every train run gets a door of its own.
+- **A repeat after a lost answer** should carry the ticket again, and then goes straight on for as long as the turn is open. If the ticket is gone or its minute is over, the repeat gets
+  a new number and hears `queued`. When its turn comes, it gets the booking it already has, never a second one (I3). Meanwhile the hold runs on, and may be over by
+  then. The buyer then hears `expired`.
+- **The ticket is signed,** with a secret that has its own setting and its own purpose in the signature, like those for payments and jobs (0017). It holds the number and the time it was given
+  out, and the signature covers the key as well. So it can be neither made up nor shared, and it says nothing about the booking. The server remembers no people, only two numbers. 100,000 people
   waiting cost it nothing.
 - **After a restart** the numbers go on where they were. Once a second, the server saves the door number, and a last number that is higher than any it may give out within the
   next second. So tickets stay good and keep their order, and at most a second of progress is lost.

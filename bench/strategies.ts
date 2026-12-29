@@ -1,11 +1,10 @@
 // Five ways to handle a race for a berth (0013). Each one replaces a single try of book(), so all of them share its
 // journey lookup, its key, its retries and its time limit. To be fair, each way is written in the fastest shape that we
 // found for it. Mostly that means one trip to the database for each try: more trips cost time, and hold locks for longer.
-import type { ClientBase, Pool } from 'pg';
+import type { ClientBase } from 'pg';
 import { tryToBook } from '../src/bookings.ts';
 
 type Try = typeof tryToBook;
-type Database = Pool | ClientBase;
 
 interface Strategy {
   tryOnce: Try;
@@ -77,25 +76,19 @@ const serializable: Strategy = {
   // Three trips. In one trip (with default_transaction_isolation) it was half as fast: more of these transactions ran at
   // the same moment, and they waited for each other in PostgreSQL's own bookkeeping.
   tryOnce: async (database, ...rest) => {
-    const client = await (database as Pool).connect();
     let committing = false;
-    let over = false; // A connection that may still be in a transaction must not go back to the pool.
     try {
-      await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
-      const result = await tryToBook(client, ...rest);
+      await database.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
+      const result = await tryToBook(database, ...rest);
       committing = true;
-      await client.query('COMMIT');
-      over = true;
+      await database.query('COMMIT');
       return result;
     } catch (error) {
       const code = error instanceof Error && 'code' in error ? error.code : '';
-      if (code !== '40001' && code !== '40P01') throw error;
+      if (code !== '40001' && code !== '40P01') throw error; // Then book() closes the connection, which may still be in the transaction.
       // Undone, or ended because of a deadlock. After a refused COMMIT, the transaction is over already.
-      if (!committing) await client.query('ROLLBACK');
-      over = true;
+      if (!committing) await database.query('ROLLBACK');
       return 'just_sold';
-    } finally {
-      client.release(!over);
     }
   },
 };
@@ -105,7 +98,7 @@ export const strategies = {
 } satisfies Record<string, Strategy>;
 
 /** The same database, but with pieces of the booking statement replaced, one after the other. */
-function changed(database: Database, pieces: [from: string, to: string][]): Database {
+function changed(database: ClientBase, pieces: [from: string, to: string][]): ClientBase {
   return sendingWith((sql, values) => {
     let statement = sql;
     for (const [from, to] of pieces) {
@@ -117,6 +110,6 @@ function changed(database: Database, pieces: [from: string, to: string][]): Data
 }
 
 /** A database that does something else with the booking statement than just sending it. */
-function sendingWith(query: (sql: string, values: unknown[]) => Promise<{ rows: unknown[] }>): Database {
-  return { query } as unknown as Database;
+function sendingWith(query: (sql: string, values: unknown[]) => Promise<{ rows: unknown[] }>): ClientBase {
+  return { query } as unknown as ClientBase;
 }

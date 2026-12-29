@@ -1,9 +1,8 @@
 import fastify, {
   type FastifyInstance, type FastifyLoggerOptions, type FastifyReply, type FastifyRequest,
 } from 'fastify';
-import type { Pool } from 'pg';
 import { isAllowedHost, readAllowedHosts } from './allowed-hosts.ts';
-import { surviveLostConnections } from './db.ts';
+import { surviveLostConnections, type Pools } from './db.ts';
 import { addErrorHandling } from './errors.ts';
 import { logSerializers } from './logging.ts';
 import { declareErrorAnswer, hideUndeclaredHeaders, refuseUncheckedAnswers, requireSchema } from './route-rules.ts';
@@ -12,14 +11,14 @@ import { addHealthRoute } from './routes/health.ts';
 import { addPaymentRoutes } from './routes/payments.ts';
 
 interface AppOptions {
-  pool: Pool; // Must be unused so far. The app closes it when the app closes.
+  pools: Pools; // Must be unused so far. The app closes them when the app closes.
   logger: false | Pick<FastifyLoggerOptions, 'level' | 'stream'>;
   holdSeconds?: number;
   paymentSecret: string; // Shared with the payment provider.
   allowedHosts?: string[]; // The names under which the server answers. Normally only those of this machine.
 }
 
-export function buildApp({ pool, logger, holdSeconds, paymentSecret, allowedHosts = readAllowedHosts({}) }: AppOptions): FastifyInstance {
+export function buildApp({ pools, logger, holdSeconds, paymentSecret, allowedHosts = readAllowedHosts({}) }: AppOptions): FastifyInstance {
   const app = fastify({
     logger: logger && { ...logger, serializers: logSerializers },
     // Our longest valid request needs about half of this. An unfinished body stays in memory, so many slow senders could fill it.
@@ -45,16 +44,17 @@ export function buildApp({ pool, logger, holdSeconds, paymentSecret, allowedHost
     request.log.info('request for another host refused');
     void reply.code(400).send({ error: 'bad_request', message: 'The server does not answer under this name.' });
   });
-  surviveLostConnections(pool, (reason) => app.log.error({ reason }, 'lost a database connection'));
-  closeCleanly(app, pool);
-  addHealthRoute(app, pool);
-  addBookingRoutes(app, pool, holdSeconds);
-  addPaymentRoutes(app, pool, paymentSecret);
+  const all = new Set(Object.values(pools) as Pools[keyof Pools][]);
+  for (const pool of all) surviveLostConnections(pool, (reason) => app.log.error({ reason }, 'lost a database connection'));
+  closeCleanly(app, () => Promise.all([...all].map((pool) => pool.end())));
+  addHealthRoute(app, pools.health);
+  addBookingRoutes(app, pools, holdSeconds);
+  addPaymentRoutes(app, pools.payments, paymentSecret);
   return app;
 }
 
-/** On close: finish the requests in progress, drop clients that hold us up, then close the pool. */
-function closeCleanly(app: FastifyInstance, pool: Pool): void {
+/** On close: finish the requests in progress, drop clients that hold us up, then close the pools. */
+function closeCleanly(app: FastifyInstance, closePools: () => Promise<unknown>): void {
   let closing = false;
   app.addHook('preClose', (done) => {
     closing = true;
@@ -66,5 +66,5 @@ function closeCleanly(app: FastifyInstance, pool: Pool): void {
     if (closing) reply.header('connection', 'close');
     done(null, payload);
   });
-  app.addHook('onClose', () => pool.end());
+  app.addHook('onClose', async () => { await closePools(); });
 }

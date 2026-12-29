@@ -9,7 +9,7 @@ import type { Pool } from 'pg';
 import { buildApp } from '../../src/app.ts';
 import { createPool } from '../../src/db.ts';
 import { NO_FIELDS } from '../../src/route-rules.ts';
-import { DATABASE_URL, OWNER_DATABASE_URL, PAYMENT_SECRET, sendPayment } from '../helpers.ts';
+import { DATABASE_URL, OWNER_DATABASE_URL, PAYMENT_SECRET, allFrom, sendPayment } from '../helpers.ts';
 import { portOf, until } from './support.ts';
 
 const schema = { querystring: NO_FIELDS, response: { 200: NO_FIELDS } };
@@ -18,7 +18,7 @@ function appWithLog(t: TestContext, databaseUrl = DATABASE_URL): { app: FastifyI
   const lines: string[] = [];
   const stream = { write: (line: string) => { lines.push(line); } };
   const pool = createPool(databaseUrl);
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: { level: 'info', stream } });
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: { level: 'info', stream } });
   t.after(() => app.close());
   return { app, pool, lines };
 }

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import type { Pool } from 'pg';
 import { book, cancelBooking, findBooking, type BookingRefusal, type NewBooking } from '../bookings.ts';
+import { refuseWhenBusy, type Pools } from '../db.ts';
 import { NO_FIELDS } from '../route-rules.ts';
 
 const text = { type: 'string' };
@@ -59,23 +59,23 @@ const REFUSALS: Record<BookingRefusal, { status: number; message: string }> = {
   key_reused: { status: 422, message: 'This key was used for a different booking. Use a new key for every booking.' },
 };
 
-export function addBookingRoutes(app: FastifyInstance, pool: Pool, holdSeconds?: number): void {
+export function addBookingRoutes(app: FastifyInstance, { sales, buyers }: Pools, holdSeconds?: number): void {
   app.post<{ Body: NewBooking; Headers: { 'idempotency-key': string } }>('/bookings', {
-    schema: { querystring: NO_FIELDS, headers, body: newBooking, response: { 201: booking } },
+    schema: { querystring: NO_FIELDS, headers, body: newBooking, response: { 201: booking } }, preHandler: refuseWhenBusy(sales),
   }, async (request, reply) => {
-    const result = await book(pool, request.body, request.headers['idempotency-key'], { holdSeconds });
+    const result = await book(sales, request.body, request.headers['idempotency-key'], { holdSeconds, line: buyers });
     if (typeof result !== 'string') return reply.code(201).send(result);
     const { status, message } = REFUSALS[result];
     return reply.code(status).send({ error: result, message });
   });
 
   app.get<{ Params: { id: string } }>('/bookings/:id', {
-    schema: { querystring: NO_FIELDS, params: bookingId, response: { 200: booking } },
-  }, async (request, reply) => await findBooking(pool, request.params.id) ?? noSuchBooking(reply));
+    schema: { querystring: NO_FIELDS, params: bookingId, response: { 200: booking } }, preHandler: refuseWhenBusy(buyers),
+  }, async (request, reply) => await findBooking(buyers, request.params.id) ?? noSuchBooking(reply));
 
   app.post<{ Params: { id: string } }>('/bookings/:id/cancel', {
-    schema: { querystring: NO_FIELDS, params: bookingId, body: { type: 'null' }, response: { 200: booking } },
-  }, async (request, reply) => await cancelBooking(pool, request.params.id) ?? noSuchBooking(reply));
+    schema: { querystring: NO_FIELDS, params: bookingId, body: { type: 'null' }, response: { 200: booking } }, preHandler: refuseWhenBusy(buyers),
+  }, async (request, reply) => await cancelBooking(buyers, request.params.id) ?? noSuchBooking(reply));
 }
 
 function noSuchBooking(reply: FastifyReply): FastifyReply {

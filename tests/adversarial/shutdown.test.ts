@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { buildApp } from '../../src/app.ts';
 import { createPool } from '../../src/db.ts';
 import { NO_FIELDS } from '../../src/route-rules.ts';
-import { DATABASE_URL, PAYMENT_SECRET } from '../helpers.ts';
+import { DATABASE_URL, PAYMENT_SECRET, allFrom } from '../helpers.ts';
 import { openWire, portOf, settlesWithin, until } from './support.ts';
 
 const answer = { type: 'object', additionalProperties: false, properties: { n: { type: 'integer' } } };
@@ -18,7 +18,7 @@ const answer = { type: 'object', additionalProperties: false, properties: { n: {
 /** A listening app whose /slow route needs the database after the shutdown has begun. */
 async function slowApp(t: TestContext) {
   const pool = createPool(DATABASE_URL);
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: false });
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false });
   let started = 0;
   app.get('/slow', { schema: { querystring: NO_FIELDS, response: { 200: answer } } }, async () => {
     started += 1;

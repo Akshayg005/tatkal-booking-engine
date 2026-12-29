@@ -1,5 +1,6 @@
 import type { Socket } from 'node:net';
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { isBusy } from './db.ts';
 
 const INTERNAL_ERROR = JSON.stringify({
   error: 'internal_error', message: 'Something went wrong on our side. If you send the request again, keep its idempotency-key.',
@@ -18,6 +19,10 @@ export function addErrorHandling(app: FastifyInstance): void {
     if (error instanceof WrongSignature) {
       request.log.warn('payment message with a wrong signature');
       return reply.code(401).send({ error: 'wrong_signature', message: 'The signature is missing, wrong or too old.' });
+    }
+    if (isBusy(error)) {
+      request.log.info('too busy');
+      return reply.code(503).header('retry-after', '1').send({ error: 'busy', message: 'Too many requests at the moment. Please send the same request again in a second, with the same key.' });
     }
     // The connection broke while we were reading the request, so there is nobody left to answer.
     if (error instanceof Error && error === request.raw.errored) {
