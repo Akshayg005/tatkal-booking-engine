@@ -192,7 +192,9 @@ async function buy(server: string, provider: string): Promise<void> {
   }
 
   const pay = async (afterSeconds: number, copies = 1) => {
-    const response = await fetch(`${provider}/pay`, { method: 'POST', body: JSON.stringify({ bookingId: id, amountPaise, afterSeconds, copies }) });
+    const response = await fetch(`${provider}/pay`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ bookingId: id, amountPaise, afterSeconds, copies }),
+    });
     if (!response.ok) throw new Error(`the provider answered ${response.status}`);
     await response.body?.cancel();
   };
@@ -254,12 +256,14 @@ async function untilQuiet(provider: string): Promise<void> {
 }
 
 console.log(`Starting PostgreSQL. If you stop this run with Ctrl+C, remove it with: docker rm --force --volumes ${DATABASE}`);
-await docker('run', '--detach', '--name', DATABASE, '--cpus', '2', '--memory', '1g', '--publish', `127.0.0.1:${databasePort}:5432`,
+// If the name is taken, this fails and leaves the other container alone. From then on it is ours, and removed even if it cannot start, as when its port is taken.
+await docker('create', '--name', DATABASE, '--cpus', '2', '--memory', '1g', '--publish', `127.0.0.1:${databasePort}:5432`,
   '--env', 'POSTGRES_USER=booking', '--env', 'POSTGRES_PASSWORD=only-for-chaos', '--env', 'POSTGRES_DB=booking', await imageOfTheService());
 let watching = true;
 const victims: Victim[] = [];
 const doors: net.Server[] = [];
 try {
+  await postgres.start();
   await onceUp((owner) => owner.query('SELECT 1'));
   await migrate(url('booking', 'only-for-chaos'), PASSWORDS);
   await asOwner(async (owner) => {

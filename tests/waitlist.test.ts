@@ -7,6 +7,7 @@ import type { PoolClient } from 'pg';
 import { book, cancelBooking, findBooking, type Booking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
 import { recordPayment } from '../src/payments.ts';
+import { until } from './adversarial/support.ts';
 import { DATABASE_URL, appDatabase, appForTest, withNewKey } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
@@ -76,7 +77,7 @@ async function meet<T>(
   }
 }
 
-const cancelIn = (client: PoolClient, { id }: Booking) => client.query("UPDATE bookings SET status = 'cancelled' WHERE id = $1", [id]);
+const cancelIn = (client: Pick<PoolClient, 'query'>, { id }: Booking) => client.query("UPDATE bookings SET status = 'cancelled' WHERE id = $1", [id]);
 const holdIn = (client: PoolClient, train: string, from: number, to: number) => client.query(`
   INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
   SELECT $1, r.id, b.id, $2, $3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes' FROM runs r JOIN berths b USING (train_number)
@@ -284,6 +285,87 @@ test('a circle of waiting between a buyer and a promotion is undone, and the ber
   const cancelled = await meet(t, (client) => holdIn(client, train, 2, 3), () => cancelBooking(pool, sold.id), 'COMMIT', (client) => cancelIn(client, first));
   assert.equal(cancelled?.status, 'cancelled');
   assert.deepEqual(await look(first, second), ['cancelled', 'held 1']);
+});
+
+test('a second circle in the same cancellation undoes all of it, and repeating the request works', async (t) => {
+  const { pool, train, buy, wait, look } = await setUp(t);
+  const sold = await buy('A', 'C');
+  const first = await wait('A', 'D');
+  const buyer = await pool.connect();
+  try {
+    await buyer.query('BEGIN');
+    const { rows: [self] } = await buyer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await holdIn(buyer, train, 2, 3);
+    // Without a time limit, because that would end the cancellation at about the same moment.
+    const cancelling = asOwner((client) => cancelIn(client, sold)).then(() => 'saved', (error: unknown) => (error as { code?: string }).code);
+    await until('the promotion to wait for the buyer', async () =>
+      (await pool.query('SELECT FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))', [self?.pid])).rowCount === 1);
+    await cancelIn(buyer, first); // The first circle. The promotion gives back what it has locked for the first in line, and tries again.
+    await sleep(300);
+    const second = cancelIn(buyer, sold).catch(() => undefined); // The cancellation keeps this row until its end, so now neither can go on.
+    assert.equal(await cancelling, '40P01');
+    await second;
+  } finally {
+    buyer.release(true); // Undoes everything that the buyer did.
+  }
+  await until('the buyer to be gone', async () => (await look(first))[0] === 'waiting');
+  assert.deepEqual(await look(sold, first), ['held 1', 'waiting']);
+  assert.equal((await cancelBooking(pool, sold.id))?.status, 'cancelled');
+  assert.deepEqual(await look(first), ['held 1']);
+});
+
+test('two programs that free berths on the same two trains in opposite orders never wait for each other in a circle', async (t) => {
+  const { pool, train } = await setUp(t, 10);
+  const other = await addTrain({ stations: ['A', 'B', 'C', 'D'], berths: 10 });
+  const hold = async (number: string) => {
+    const booking = await book(pool, { train: number, date: DATE, class: 'SL', from: 'A', to: 'D', passengerName: 'Asha' }, randomUUID());
+    assert.ok(typeof booking === 'object');
+    return booking.id;
+  };
+  const cancelBoth = (ids: string[]) => pool.query(`
+    WITH wanted AS MATERIALIZED (SELECT id FROM unnest($1::uuid[]) WITH ORDINALITY AS u (id, n) ORDER BY n)
+    UPDATE bookings k SET status = 'cancelled' FROM wanted WHERE k.id = wanted.id`, [ids]);
+  for (let round = 0; round < 5; round += 1) {
+    const one = [await hold(train), await hold(other)];
+    const two = [await hold(other), await hold(train)];
+    // Somebody has both turns until the two programs wait, so that they start at the same moment.
+    const both = await asOwner(async (rival) => {
+      await rival.query('BEGIN');
+      const { rows: [self] } = await rival.query<{ pid: number }>("SELECT pg_backend_pid() AS pid, take_turn(id, 'SL') FROM runs WHERE train_number = ANY ($1)", [[train, other]]);
+      const cancelling = Promise.allSettled([cancelBoth(one), cancelBoth(two)]);
+      await until('both to wait', async () => (await pool.query(
+        "SELECT FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0 AND datname = current_database() AND pid <> $1 AND usename = 'booking_app'", [self?.pid])).rowCount === 2);
+      await rival.query('COMMIT');
+      return cancelling;
+    });
+    assert.deepEqual(both.map((each) => each.status === 'fulfilled' ? each.value.rowCount : String(each.reason)), [2, 2]);
+  }
+});
+
+test('no database user can keep a turn beyond its transaction, or lock a line in another way', async (t) => {
+  const { pool, worker, train, buy, wait, look } = await setUp(t);
+  const sold = await buy('A', 'D');
+  const first = await wait('A', 'D');
+  const { rows: [run] } = await pool.query<{ id: number }>('SELECT id FROM runs WHERE train_number = $1', [train]);
+  const client = await pool.connect();
+  try {
+    await client.query('SELECT take_turn($1, $2)', [run?.id, 'SL']);
+    await client.query('SELECT pg_advisory_lock($1, n) FROM generate_series(1, 4) n', [run?.id]); // The turn before migration 0011.
+    for (const [user, sql] of [[pool, 'SELECT FROM lines FOR UPDATE'], [worker, 'SELECT FROM lines FOR UPDATE'], [pool, 'DO $$ BEGIN LOCK TABLE lines; END $$'], [worker, "SELECT take_turn(1, 'SL')"]] as const) {
+      await assert.rejects(user.query(sql), { code: '42501' }, sql);
+    }
+    assert.equal((await cancelBooking(pool, sold.id))?.status, 'cancelled');
+  } finally {
+    client.release(true);
+  }
+  assert.deepEqual(await look(first), ['held 1']);
+});
+
+test('whoever wants to wait never hears that the train is sold out, only that trying again helps', async (t) => {
+  const { pool, train } = await setUp(t);
+  const tryOnce = async () => { await sleep(1_100); return 'sold_out' as const; }; // Longer than the server tries.
+  const ask = (waitlist: boolean) => book(pool, { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha', waitlist }, randomUUID(), { tryOnce });
+  assert.deepEqual(await Promise.all([ask(true), ask(false)]), ['just_sold', 'sold_out']);
 });
 
 test('joining, and freeing a berth, are refused in a transaction that cannot see what others did in the meantime', async (t) => {

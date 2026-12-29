@@ -29,6 +29,8 @@ flowchart LR
 |---|---|
 | HTTP server | [server.ts](../src/server.ts) starts and stops it, with settings from [config.ts](../src/config.ts); [app.ts](../src/app.ts) assembles it |
 | What a request and an answer may contain | [route-rules.ts](../src/route-rules.ts) |
+| The names under which the server and the simulated provider answer | [allowed-hosts.ts](../src/allowed-hosts.ts) |
+| Whether the tables are new enough for the server and the worker | [check-tables.ts](../src/check-tables.ts) |
 | Error answers | [errors.ts](../src/errors.ts) |
 | What the log may contain | [logging.ts](../src/logging.ts) |
 | Booking rules and their SQL | [bookings.ts](../src/bookings.ts); the addresses are in [routes/bookings.ts](../src/routes/bookings.ts) |
@@ -38,7 +40,7 @@ flowchart LR
 | Prices and holds | [0004-holds.sql](../migrations/0004-holds.sql) |
 | Payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql), [0007-unreadable-payments.sql](../migrations/0007-unreadable-payments.sql) |
 | The rules that a hold ends exactly once, and that a payment is never both used and refunded | The newest version of the steps is in [0010-waitlist.sql](../migrations/0010-waitlist.sql), the rule for refunds in [0008-worker-user.sql](../migrations/0008-worker-user.sql), and more rules in [0009-cancelling-pays-back.sql](../migrations/0009-cancelling-pays-back.sql): cancelling a paid booking writes its refund, and the worker can only let holds expire |
-| Waitlist | [0010-waitlist.sql](../migrations/0010-waitlist.sql): the place in line, and who gets a freed berth |
+| Waitlist | [0010-waitlist.sql](../migrations/0010-waitlist.sql): the place in line. [0011-shorter-turns.sql](../migrations/0011-shorter-turns.sql): the turn, and who gets a freed berth |
 | Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns are in [0006-worker.sql](../migrations/0006-worker.sql), and its database user is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
 | Payment provider and messages to passengers, both simulated in one program | [outside.ts](../simulated/outside.ts); [start.ts](../simulated/start.ts) starts it with its settings |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
@@ -127,7 +129,8 @@ is it `expired`, and its berth free. Cancelling frees the berth at once. Cancell
 
 ### Wait in line for a berth
 
-Code: [0010-waitlist.sql](../migrations/0010-waitlist.sql) and [bookings.ts](../src/bookings.ts). Tests: [waitlist.test.ts](../tests/waitlist.test.ts).
+Code: [0010-waitlist.sql](../migrations/0010-waitlist.sql), [0011-shorter-turns.sql](../migrations/0011-shorter-turns.sql) and [bookings.ts](../src/bookings.ts). Tests: [waitlist.test.ts](../tests/waitlist.test.ts) and
+[adversarial/waitlist.test.ts](../tests/adversarial/waitlist.test.ts).
 
 ```mermaid
 sequenceDiagram
@@ -189,7 +192,8 @@ sequenceDiagram
   participant D as PostgreSQL
   participant O as Payment provider or messages to passengers
   loop every second
-    W->>D: end the holds that are over (up to 100 at once)
+    W->>D: end the holds that are over, for one class of one train after another (up to 100 at once)
+    Note over W: a class that fails rests, first for 1 second and at most for 1 minute
   end
   loop in 4 lanes for refunds and 4 for messages, until nothing is due, then again every second
     W->>D: take one job that is due, and move its next try into the future

@@ -27,7 +27,9 @@
 - Gate 3, built so far: holds with a price and a deadline, payments that confirm them or are marked for a refund, the worker that ends
   overdue holds, pays refunds back and tells passengers, the simulated outside world, and the waitlist. All of them start with the one command.
   `npm run chaos` kills servers, workers and PostgreSQL during all of this, and the data was right afterwards.
-  Next: a limit on how often a promotion tries again after a deadlock, and the demos.
+  The length of a line no longer matters for freeing a berth, and a class whose holds cannot be ended no longer holds up the other trains.
+  The server and the worker refuse to run on tables that are older than their version, and the server and the simulated provider answer only under their own names.
+  Next: the last checks. The demos are ready.
 - Akshay accepts or changes the records 0016 to 0020, and the code follows. Then the sign-off of Gates 2 and 3.
 
 ## To settle in later gates
@@ -50,14 +52,15 @@
   get a clear "busy, try again".
 - **Gate 4 or 5, a payment provider that is down for long:** the worker keeps trying in 4 lanes, and a try without any answer takes 5 seconds. So
   it gets through about 48 refunds a minute, and trying 1,000 of them once takes about 21 minutes. They hold up no messages. Once the provider answers
-  again, each refund goes out when its next try is due, at most 5 minutes later. If that is too slow, pause the lanes together.
+  again, each refund goes out when its next try is due, at most 5 minutes later. If that is too slow, pause the lanes together. One healthy refund behind 40 that
+  hang waited 51 seconds (one run).
+- **A clock that is set back:** the order of events comes from the database's clock (0018), so a later event of a booking can then carry the lower id. Keep that clock in step gradually, never by jumps.
 - **Waitlist after departure:** nothing checks when a train leaves, so whoever is still in line then stays `waiting`.
-- **Gate 4, the lock of the waitlist:** freeing berths of the same class on the same train takes turns (0020). Measure it when many holds end together,
-  and with a long line. If a buyer's unfinished sale is in the way, cancelling waits for it, and gives up after 2 seconds without having changed anything.
+- **Gate 4, the lock of the waitlist:** freeing berths of the same class on the same train takes turns (0020). Measure it when many holds end together. If a buyer's unfinished sale is in the way, cancelling waits for it, and gives up after 2 seconds without having changed anything.
 - **Gate 4, limits per user (SEC-018):** one client can take every berth on a train, or fill its waitlist. Holds make this worse, because they cost nothing and can be
-  renewed. It needs a limit on the active holds of each user, here or at sign-in (Gate 6).
+  renewed. It needs a limit on the active holds and places in line of each user, and on the length of a line, here or at sign-in (Gate 6), and before anything is deployed.
 - **Gate 6, sign-in (SEC-017):** anyone who has a booking's id can read and cancel it, even after it was paid.
-- **Before deploying:** the simulated provider confirms any booking for whoever can reach port 4000, so it must not go along. The database
+- **Before deploying:** set `ALLOWED_HOSTS` to the real names, because without it the server answers only on its own machine. The simulated provider confirms any booking for whoever can reach port 4000, so it must not go along. The database
   passwords and the secrets are public in compose.yaml (SEC-020). The setup step sends new passwords to PostgreSQL as they are.
   For a hosted database it should send a SCRAM hash instead (SEC-019, Gate 6). And nothing decides yet how long passengers' names
   are kept (SEC-018).

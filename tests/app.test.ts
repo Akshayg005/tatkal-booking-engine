@@ -37,6 +37,21 @@ test('an unknown body field is rejected, not silently dropped', async (t) => {
   assert.equal(response.statusCode, 400);
 });
 
+test('the server answers only under its own names, so a web page on another name cannot read or change anything', async (t) => {
+  const app = appForTest(t);
+  let reached = 0;
+  app.post('/try', { schema: { body: holdBody, ...answer } }, (request) => { reached += 1; return request.body; });
+  const send = (host: string) => app.inject({ method: 'POST', url: '/try', payload: { berth: 42 }, headers: { host } });
+  for (const host of ['localhost', 'LOCALHOST:3000', '127.0.0.1:3000', '[::1]:3000']) assert.equal((await send(host)).statusCode, 200, host);
+  for (const host of ['evil.example', 'evil.example:3000', 'localhost.evil.example', '127.0.0.1.evil.example', '127.0.0.1:3000.evil.example']) {
+    const refused = await send(host);
+    assert.equal(refused.statusCode, 400, host);
+    assert.equal(refused.json<{ error: string }>().error, 'bad_request');
+  }
+  assert.equal(reached, 4);
+  assert.equal((await app.inject({ method: 'GET', url: '/nowhere', headers: { host: 'evil.example' } })).statusCode, 400);
+});
+
 test('a route that does not declare what it expects cannot be added', (t) => {
   const app = appForTest(t);
   const handler = () => ({});

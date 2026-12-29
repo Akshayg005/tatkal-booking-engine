@@ -47,7 +47,7 @@ berth is Asha's until `holdExpiresAt`, five minutes later. Only a signed message
 simulated provider, with the `id` and the `farePaise` from the answer:
 
 ```sh
-curl http://127.0.0.1:4000/pay -d '{"bookingId":"<id>","amountPaise":30000}'
+curl http://127.0.0.1:4000/pay -H "content-type: application/json" -d '{"bookingId":"<id>","amountPaise":30000}'
 ```
 
 A moment later, the booking is `confirmed`, and the message to Asha is in the simulated inbox at <http://127.0.0.1:4000/passenger-messages>. If you

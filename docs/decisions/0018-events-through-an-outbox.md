@@ -26,6 +26,8 @@ The outbox. Four events are sent: a booking is confirmed, a paid booking is canc
 - **What it does not:** it can be sent twice, and a later event can arrive first. So a passenger could hear "confirmed" after the booking was
   cancelled. The ids are in the order of the events, so whoever receives them must ignore an id that they have seen, and must not let a lower id
   replace what a higher one said about the same booking.
+- **A known limit:** the ids are made from the clock of the database. If that clock is set back between two events of one booking, the later event gets the lower id. Clocks that are
+  kept right in small steps do not jump back. A number that is drawn while the booking is locked would close this, but every receiver would have to know it.
 - **Who sent it:** every request is signed like the provider's messages to us (0017), over the time and the exact bytes, with a second secret. What the signature is for is part
   of it, so a request of ours never passes for a payment message, even if both secrets were equal. Whoever
   receives it must check that. A signature does not hide what is sent, so the worker accepts

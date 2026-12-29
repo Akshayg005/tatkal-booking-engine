@@ -1,8 +1,9 @@
 // The second program (0019): it ends holds that nobody paid for, and sends messages and refunds. Several may run at once.
 import { writeFile } from 'node:fs/promises';
+import { stopOnOldTables } from './check-tables.ts';
 import { readWorkerConfig } from './config.ts';
 import { createPool, surviveLostConnections } from './db.ts';
-import { doJob, expireHolds, type Log } from './jobs.ts';
+import { doJob, expireHolds, type Log, type Resting } from './jobs.ts';
 import { logSerializers } from './logging.ts';
 import { repeat } from './repeat.ts';
 
@@ -26,11 +27,16 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 }
 
 surviveLostConnections(pool, (reason) => log('error', 'lost a database connection', { reason }));
+await stopOnOldTables(pool, (reason) => {
+  log('error', reason);
+  process.exit(1);
+});
 log('info', 'worker started');
+const resting: Resting = new Map();
 const options = { log, stop: stopping.signal, onHang: () => process.exit(1) }; // Docker starts us again.
 await Promise.all([
   repeat('ending holds', async () => {
-    const { ended, more } = await expireHolds(pool);
+    const { ended, more } = await expireHolds(pool, resting, log);
     if (ended > 0) log('info', 'holds ended', { ended });
     // Nobody can ask the worker how it is, so it leaves a sign after each round in which the database answered. compose.yaml looks how old it is.
     if (healthFile) await writeFile(healthFile, '');

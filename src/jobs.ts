@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import { signMessage } from './payment-signature.ts';
 
 const HOLDS_AT_ONCE = 100;
+const LONGEST_REST = 60_000; // Milliseconds.
 const LONGEST_ANSWER = 1_000; // Bytes.
 
 export type JobKind = 'refund' | 'message';
@@ -25,19 +26,41 @@ export interface Job {
   paymentInUse: boolean;
 }
 
+/** Classes of one train on one day whose holds could not be ended, and when to try them again. */
+export type Resting = Map<string, { tries: number; until: number }>;
+
 /**
- * Ends holds that are over, the oldest first. A hold that somebody is changing right now is left for the next round.
- * Returns how many it ended, and whether there may be more.
+ * Ends holds that are over, for the class of one train on one day: the one that has waited for the longest time. A hold that somebody is changing
+ * right now is left for later. If a class fails or nothing in it can be ended, it rests for a while, so that it never holds up the others. The caller keeps
+ * "resting" from one round to the next. Returns how many holds it ended, and whether there may be more.
  */
-export async function expireHolds(pool: Pool): Promise<{ ended: number; more: boolean }> {
-  const { rowCount } = await pool.query(`
-    WITH over AS MATERIALIZED (
-      SELECT id FROM bookings WHERE status = 'held' AND hold_expires_at <= now()
-      ORDER BY hold_expires_at LIMIT ${HOLDS_AT_ONCE} FOR UPDATE SKIP LOCKED
-    )
-    UPDATE bookings k SET status = 'expired' FROM over WHERE k.id = over.id`);
-  const ended = rowCount ?? 0;
-  return { ended, more: ended === HOLDS_AT_ONCE };
+export async function expireHolds(pool: Pool, resting: Resting = new Map(), log?: Log): Promise<{ ended: number; more: boolean }> {
+  const asleep = [...resting].filter(([, { until }]) => until > performance.now()).map(([line]) => line);
+  const { rows: [next] } = await pool.query<{ run: number; class: string; line: string }>(`
+    SELECT run_id AS run, class, run_id || ' ' || class AS line FROM bookings
+    WHERE status = 'held' AND hold_expires_at <= now() AND run_id || ' ' || class <> ALL ($1)
+    ORDER BY run_id || ' ' || class = ANY ($2), hold_expires_at LIMIT 1`, [asleep, [...resting.keys()]]); // First those that have not failed.
+  if (!next) return { ended: 0, more: false };
+  let ended = 0;
+  try {
+    const { rowCount } = await pool.query(`
+      WITH over AS MATERIALIZED (
+        SELECT id FROM bookings WHERE status = 'held' AND hold_expires_at <= now() AND run_id = $1 AND class = $2
+        ORDER BY hold_expires_at LIMIT ${HOLDS_AT_ONCE} FOR UPDATE SKIP LOCKED
+      )
+      UPDATE bookings k SET status = 'expired' FROM over WHERE k.id = over.id`, [next.run, next.class]);
+    ended = rowCount ?? 0;
+  } catch (error) {
+    log?.('error', 'ending holds failed for one class of a train, the others go on', { run: next.run, class: next.class, err: error });
+  }
+  if (ended > 0) {
+    resting.delete(next.line);
+  } else {
+    // A second, then twice as long after every further try. Each failure can cost two seconds, so classes that keep failing must not come back too often.
+    const tries = (resting.get(next.line)?.tries ?? 0) + 1;
+    resting.set(next.line, { tries, until: performance.now() + Math.min(1_000 * 2 ** (tries - 1), LONGEST_REST) });
+  }
+  return { ended, more: true };
 }
 
 /**

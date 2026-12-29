@@ -6,7 +6,7 @@ import http from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { buildOutside } from '../simulated/outside.ts';
+import { buildOutside, type OutsideOptions } from '../simulated/outside.ts';
 import { buildApp } from '../src/app.ts';
 import type { Booking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
@@ -27,7 +27,7 @@ async function listen(t: TestContext, server: http.Server): Promise<string> {
 }
 
 /** The provider, telling a server that answers what the test wants. */
-async function openProvider(t: TestContext, answers: number[] = []) {
+async function openProvider(t: TestContext, answers: number[] = [], options: Partial<OutsideOptions> = {}) {
   const told: Record<string, unknown>[] = [];
   const respond = async (request: http.IncomingMessage, response: http.ServerResponse) => {
     const chunks: Buffer[] = [];
@@ -39,11 +39,11 @@ async function openProvider(t: TestContext, answers: number[] = []) {
     response.writeHead(answers.shift() ?? 200).end();
   };
   const serverUrl = await listen(t, http.createServer((request, response) => { respond(request, response).catch(() => response.destroy()); }));
-  const url = await listen(t, buildOutside({ serverUrl, paymentSecret: PAYMENT_SECRET, outsideSecret: OUTSIDE_SECRET }));
+  const url = await listen(t, buildOutside({ serverUrl, paymentSecret: PAYMENT_SECRET, outsideSecret: OUTSIDE_SECRET, ...options }));
   return { url, told };
 }
 
-const post = (url: string, body: object | string, headers: Record<string, string> = {}) =>
+const post = (url: string, body: object | string, headers: Record<string, string> = { 'content-type': 'application/json' }) =>
   fetch(url, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
 const pay = async (url: string, order: object) => {
   const response = await post(`${url}/pay`, order);
@@ -79,10 +79,43 @@ test('the provider refuses an order that it cannot understand', async (t) => {
   const { url, told } = await openProvider(t);
   for (const order of [
     'not json', 'null', {}, { bookingId: 'x' }, { bookingId: 'x', amountPaise: 0 }, { bookingId: 'x', amountPaise: '5' }, { bookingId: 'x', amountPaise: 1, copies: 1000 },
-    { bookingId: 'x', amountPaise: 1, afterSeconds: -1 }, { bookingId: 'x', amountPaise: 1, fails: 'no' },
+    { bookingId: 'x', amountPaise: 1, afterSeconds: -1 }, { bookingId: 'x', amountPaise: 1, fails: 'no' }, { bookingId: 'x'.repeat(101), amountPaise: 1 },
   ]) assert.equal((await post(`${url}/pay`, order)).status, 400, JSON.stringify(order));
   assert.equal((await fetch(`${url}/elsewhere`)).status, 404);
   await assert.rejects(post(`${url}/pay`, 'x'.repeat(10_000)));
+  assert.equal(told.length, 0);
+});
+
+test('after a clear no from our server, the provider does not repeat the payment', async (t) => {
+  const { url, told } = await openProvider(t, [500, 413]);
+  await pay(url, { bookingId: 'b1', amountPaise: 1, unknown: 'not kept' });
+  await until('the second try', () => told.length === 2);
+  await sleep(700); // The next one would come after 200 ms.
+  assert.equal(told.length, 2);
+  assert.deepEqual(Object.keys((await list(`${url}/payments`)).items[0] ?? {}).sort(), ['amountPaise', 'bookingId', 'paymentId', 'told']);
+});
+
+test('the provider takes no more orders than it can remember, and still answers', async (t) => {
+  const { url } = await openProvider(t, [], { mostOrders: 2 });
+  for (const bookingId of ['one', 'two']) await pay(url, { bookingId, amountPaise: 1 });
+  assert.equal((await post(`${url}/pay`, { bookingId: 'three', amountPaise: 1 })).status, 503);
+  assert.equal((await fetch(`${url}/health`)).status, 200);
+});
+
+test('a web page from elsewhere can neither pay nor read the lists', async (t) => {
+  const { url, told } = await openProvider(t);
+  for (const type of ['text/plain', 'application/x-www-form-urlencoded', 'text/plain; application/json']) {
+    assert.equal((await post(`${url}/pay`, { bookingId: 'x', amountPaise: 1 }, { 'content-type': type })).status, 415, type);
+  }
+  assert.equal((await fetch(`${url}/pay`, { method: 'OPTIONS' })).status, 404); // What a browser asks before it sends JSON.
+  for (const host of ['evil.example', 'evil.example:4000', '127.0.0.1.evil.example', '127.0.0.1:3000.evil.example']) {
+    for (const path of ['/payments', '/passenger-messages', '/refunds']) {
+      const request = http.get(`${url}${path}`, { headers: { host } });
+      const [response] = await once(request, 'response') as [http.IncomingMessage];
+      response.resume();
+      assert.equal(response.statusCode, 400, `${host} ${path}`);
+    }
+  }
   assert.equal(told.length, 0);
 });
 

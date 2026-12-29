@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
 import { book, cancelBooking, findBooking, type Booking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
-import { doJob, expireHolds, takeJob, type Log } from '../src/jobs.ts';
+import { doJob, expireHolds, takeJob, type Log, type Resting } from '../src/jobs.ts';
 import { isSigned } from '../src/payment-signature.ts';
 import { recordPayment } from '../src/payments.ts';
 import { repeat } from '../src/repeat.ts';
@@ -99,7 +99,7 @@ test('the worker ends only holds that are over, and then the berth is free', asy
   const { pool, worker, hold } = await setUp(t, 3);
   const [over, running, cancelled] = [await hold(0), await hold(), await hold()];
   await cancelBooking(pool, cancelled.id);
-  assert.deepEqual(await expireHolds(worker), { ended: 1, more: false });
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: true });
   assert.deepEqual([await statusOf(pool, over.id), await statusOf(pool, running.id), await statusOf(pool, cancelled.id)], ['expired', 'held', 'cancelled']);
   assert.equal((await hold()).berth, over.berth);
   assert.deepEqual(await expireHolds(worker), { ended: 0, more: false });
@@ -110,7 +110,7 @@ test('many holds that are over at once are ended a hundred at a time', async (t)
   await pool.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
     SELECT $1, r.id, b.id, 0, 1, 'Asha', gen_random_uuid(), 'held', now() FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
   assert.deepEqual(await expireHolds(worker), { ended: 100, more: true });
-  assert.deepEqual(await expireHolds(worker), { ended: 1, more: false });
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: true });
 });
 
 test('the worker does not wait for a hold that somebody is changing, and ends the others', async (t) => {
@@ -119,11 +119,11 @@ test('the worker does not wait for a hold that somebody is changing, and ends th
   await asOwner(async (rival) => {
     await rival.query('BEGIN');
     await rival.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [busy.id]);
-    assert.deepEqual(await expireHolds(worker), { ended: 1, more: false }); // Would fail after 2 seconds if it waited.
+    assert.deepEqual(await expireHolds(worker), { ended: 1, more: true }); // Would fail after 2 seconds if it waited.
     await rival.query('ROLLBACK');
   }, DATABASE);
   assert.equal(await statusOf(pool, other.id), 'expired');
-  assert.deepEqual(await expireHolds(worker), { ended: 1, more: false });
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: true });
 });
 
 test('I2, I6: a payment that races with the worker either confirms, or the hold expires and the money goes back', async (t) => {
@@ -166,12 +166,62 @@ test('messages and a refund arrive with what the other program needs, and are no
   assert.deepEqual(lines, []);
 });
 
+test('I2: classes whose holds cannot be ended never hold up the other trains, and are ended once that is possible again', async (t) => {
+  const { pool, train, hold } = await setUp(t);
+  const others = [await addTrain({ stations: ['A', 'B'], berths: 1 }, DATABASE), await addTrain({ stations: ['A', 'B'], berths: 1 }, DATABASE)];
+  const stuck = [await hold(0)];
+  const holdOn = async (number: string | undefined) => {
+    const booking = await book(pool, { train: number ?? '', date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Ravi' }, randomUUID(), { holdSeconds: 0 });
+    assert.ok(typeof booking === 'object');
+    return booking;
+  };
+  stuck.push(await holdOn(others[0]));
+  const free = await holdOn(others[1]); // Over for the shortest time, so it comes last.
+  await asOwner(async (rival) => {
+    await rival.query('BEGIN');
+    await rival.query("SELECT take_turn(id, 'SL') FROM runs WHERE train_number = ANY ($1)", [[train, others[0]]]);
+    startWorker(t, 'http://127.0.0.1:1');
+    // Each of the two costs two seconds once.
+    for (const giveUp = Date.now() + 8_000; await statusOf(pool, free.id) !== 'expired'; await sleep(20)) assert.ok(Date.now() < giveUp, 'the other train had to wait');
+    assert.deepEqual(await Promise.all(stuck.map(({ id }) => statusOf(pool, id))), ['held', 'held']);
+    await rival.query('ROLLBACK');
+  }, DATABASE);
+  for (const giveUp = Date.now() + 10_000; (await Promise.all(stuck.map(({ id }) => statusOf(pool, id)))).includes('held'); await sleep(20)) {
+    assert.ok(Date.now() < giveUp, 'the two trains were forgotten');
+  }
+});
+
+test('a class that keeps failing rests longer and longer, up to a minute, and is as good as new once it works', async (t) => {
+  const { worker, hold } = await setUp(t);
+  const { id } = await hold(0);
+  const resting: Resting = new Map();
+  const rests = async () => {
+    for (const each of resting.values()) each.until = 0; // Lets the rest pass.
+    const start = performance.now();
+    assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: true });
+    assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: false }); // It is not even looked at.
+    return Math.round(([...resting.values()][0]?.until ?? 0) - start) / 1_000;
+  };
+  await asOwner(async (rival) => {
+    await rival.query('BEGIN');
+    await rival.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [id]);
+    for (const expected of [1, 2, 4, 8, 16, 32, 60, 60]) {
+      const seconds = await rests();
+      assert.ok(seconds >= expected && seconds < expected + 1, `${seconds} instead of ${expected}`);
+    }
+    await rival.query('ROLLBACK');
+  }, DATABASE);
+  for (const each of resting.values()) each.until = 0;
+  assert.deepEqual(await expireHolds(worker, resting), { ended: 1, more: true });
+  assert.equal(resting.size, 0);
+});
+
 test('I4: whoever gets a berth from the waitlist is told until when to pay for it', async (t) => {
   const { pool, worker, train, hold } = await setUp(t);
   await hold(0);
   const waiting = await book(pool, { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Ravi', waitlist: true }, randomUUID());
   assert.ok(typeof waiting === 'object');
-  assert.deepEqual(await expireHolds(worker), { ended: 1, more: false }); // The worker's own step also gives the berth away.
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: true }); // The worker's own step also gives the berth away.
   const offered = await findBooking(pool, waiting.id);
   assert.equal(offered?.status, 'held');
   const { url, received } = await openOutside(t);

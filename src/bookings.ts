@@ -64,9 +64,12 @@ export async function book(
   let result = await tryOnce(pool, journey, wanted, key, 'first', holdSeconds);
   while (performance.now() < deadline) {
     if (result === 'just_sold') result = await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
-    else if (result === 'sold_out' && wanted.waitlist) result = await joinLine(pool, journey, wanted, key) ?? 'just_sold';
-    else break;
+    else if (result === 'sold_out' && wanted.waitlist) {
+      // Without a place in line, a berth has become free. Joining may have waited for a long time, so this look does not depend on the time that is left.
+      result = await joinLine(pool, journey, wanted, key) ?? await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
+    } else break;
   }
+  if (result === 'sold_out' && wanted.waitlist) result = 'just_sold'; // They would have waited, so tell them to try again.
   // The faster buyer may have been a copy of this very request. Then this last try finds its booking, and books nothing.
   if (result === 'just_sold' && await hasBooking(pool, key)) result = await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
   return result;

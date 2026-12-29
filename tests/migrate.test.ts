@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { copyFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
 import { book, cancelBooking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
-import { migrate } from '../src/migrate.ts';
-import { DATABASE_URL, PASSWORDS, appDatabase, withDatabase } from './helpers.ts';
+import { stopOnOldTables } from '../src/check-tables.ts';
+import { MIGRATIONS, migrate } from '../src/migrate.ts';
+import { DATABASE_URL, PASSWORDS, PAYMENT_SECRET, appDatabase, withDatabase } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 /** An empty database and an empty migrations folder, both removed after the test. */
@@ -33,6 +37,8 @@ async function setUp(t: TestContext) {
     return rows.map((row) => row.name);
   };
   return {
+    name,
+    folder,
     tables,
     write: (file: string, sql: string) => writeFile(path.join(folder, file), sql),
     run: () => migrate(url, PASSWORDS, folder),
@@ -127,5 +133,67 @@ test('the worker\'s database user can only end holds and work through the jobs',
     'UPDATE outbox SET payment_id = NULL', "UPDATE outbox SET kind = 'refund'", 'DELETE FROM outbox', "SELECT lock_payment('x')", 'SELECT * FROM migrations',
   ]) {
     await assert.rejects(pool.query(sql), /permission denied|must be owner/, sql);
+  }
+});
+
+test('a program whose tables are too old stops, and on newer tables it goes on', async (t) => {
+  const { name, folder, write, run } = await setUp(t);
+  await write('0001-a.sql', 'SELECT 1');
+  await write('0002-b.sql', 'SELECT 1');
+  const pool = createPool(withDatabase(name));
+  const stopped: string[] = [];
+  const look = () => stopOnOldTables(pool, (reason) => stopped.push(reason), folder);
+  await look(); // No tables at all.
+  assert.match(stopped.pop() ?? '', /lacks 0002-b\.sql/);
+  await run();
+  await look();
+  await write('0003-c.sql', 'SELECT 1');
+  await look();
+  assert.deepEqual(stopped.splice(0), ['the database lacks 0003-c.sql. Run src/setup.ts first.']);
+  await run();
+  await rm(path.join(folder, '0003-c.sql')); // The version before.
+  await look();
+  const gone = once(pool, 'remove'); // Before setUp drops the database.
+  await pool.end();
+  await gone;
+  assert.deepEqual(stopped, []);
+});
+
+test('a program looks again until the database answers', async (t) => {
+  const pool = createPool(DATABASE_URL);
+  t.after(() => pool.end());
+  const [query, stopped] = [pool.query.bind(pool), Promise.withResolvers<string>()];
+  let failures = 2;
+  t.mock.method(pool, 'query', (sql: string) => (failures-- > 0 ? Promise.reject(new Error('the database is starting')) : query(sql)));
+  const folder = await mkdtemp(path.join(tmpdir(), 'migrations-'));
+  t.after(() => rm(folder, { recursive: true }));
+  await writeFile(path.join(folder, '9999-not-there.sql'), 'SELECT 1');
+  await stopOnOldTables(pool, stopped.resolve, folder); // Does not wait for that, so the server can say that it is not ready.
+  assert.equal(failures, 1);
+  assert.match(await stopped.promise, /9999-not-there/);
+});
+
+test('the server and the worker do not start on tables from before their version, and do on complete ones', async (t) => {
+  const { name, folder, run } = await setUp(t);
+  for (const file of (await readdir(MIGRATIONS)).sort().slice(0, 10)) await copyFile(path.join(MIGRATIONS, file), path.join(folder, file));
+  await run();
+  for (const [file, user] of [['server.ts', 'booking_app'], ['worker.ts', 'booking_worker']] as const) {
+    const { status, stdout } = spawnSync(process.execPath, [fileURLToPath(new URL(`../src/${file}`, import.meta.url))], {
+      encoding: 'utf8', timeout: 10_000, env: {
+        ...process.env, DATABASE_URL: appDatabase(name, user), PORT: '1', PAYMENT_SECRET, OUTSIDE_URL: 'http://127.0.0.1:1', OUTSIDE_SECRET: 'only-for-the-tests-as-well',
+      },
+    });
+    assert.equal(status, 1, file);
+    assert.match(stdout, /the database lacks 00.*Run src\/setup\.ts first/, file);
+    assert.doesNotMatch(stdout, /listening|worker started/);
+  }
+  for (const file of await readdir(MIGRATIONS)) await copyFile(path.join(MIGRATIONS, file), path.join(folder, file));
+  await run();
+  for (const user of ['booking_app', 'booking_worker'] as const) { // With all tables there, both may see that.
+    const pool = createPool(appDatabase(name, user));
+    await stopOnOldTables(pool, (reason) => assert.fail(`${user}: ${reason}`));
+    const gone = once(pool, 'remove');
+    await pool.end();
+    await gone;
   }
 });

@@ -135,7 +135,7 @@ test('a client that hangs up halfway is not logged as our failure', async (t) =>
   const { app, lines } = appWithLog(t);
   app.post('/try', { schema: { ...schema, body: NO_FIELDS } }, () => ({}));
   const client = await connectAndSend(
-    t, app, 'POST /try HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{',
+    t, app, 'POST /try HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{',
   );
   await until('the request to arrive', () => lines.join('').includes('incoming request'));
   client.destroy();

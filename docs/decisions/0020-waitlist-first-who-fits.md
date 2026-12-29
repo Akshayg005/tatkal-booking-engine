@@ -29,9 +29,14 @@ class, could have used it.** New buyers come after everybody who is waiting.
 - **One at a time.** Joining and freeing take turns, with a lock for each train run and class. Otherwise somebody could join just
   after the worker looked at an empty queue, and wait while a berth is free. The lock is a statement of its own, because a statement
   sees only what was saved before it started: the look must start after the wait. Ordinary buyers do not take this lock.
+  It is a row that only the owner of the tables may lock, so nobody can keep it beyond a transaction.
+- **The length of the line does not matter.** The search asks an index for the first person of every journey that the train offers (190 with 20 stops), and takes the
+  earliest of those who fit. Reading the line from the front took too long: with thousands in line, ending 100 holds passed the limit of 2 seconds.
 - **The database does both by itself,** in triggers, so it does not matter whether the server cancels or the worker expires. Giving out the berth runs
   with the owner's rights: neither `booking_app` nor `booking_worker` may do it, and nobody can call that function directly (0011).
 - **An ordinary buyer can be faster** at a part of the berth that was free all along. Then the promotion looks again for somebody who still fits.
+  If the two wait for each other, PostgreSQL notices that after a second, and the promotion tries again once. A second time undoes the whole cancellation,
+  because the server gives up after 2 seconds anyway. The same request then works.
 - **The place in line** is a number, given out under that lock. A clock could give two people the same time.
 - **A promoted person gets a hold,** not a booking, and a message (0018). They have 30 minutes to pay, because they may not be
   looking at their phone. If they do not pay, the berth goes to the next one, and they are out of the line.

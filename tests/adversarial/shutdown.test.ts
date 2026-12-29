@@ -105,7 +105,7 @@ test('a client that never finishes its request does not hold up the shutdown unt
   const client = net.connect(port, '127.0.0.1');
   client.on('error', () => undefined);
   t.after(() => client.destroy());
-  client.write('GET /slow HTTP/1.1\r\nHost: a\r\n'); // The blank line that ends the request never comes.
+  client.write('GET /slow HTTP/1.1\r\nHost: localhost\r\n'); // The blank line that ends the request never comes.
   await accepted;
   await sleep(100);
   // Docker kills a container that is still running 10 seconds after the stop signal.

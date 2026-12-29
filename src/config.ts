@@ -1,3 +1,4 @@
+import { readAllowedHosts } from './allowed-hosts.ts';
 import { HOLD_SECONDS } from './bookings.ts';
 import type { Outside } from './jobs.ts';
 import type { Passwords } from './migrate.ts';
@@ -9,6 +10,7 @@ export interface Config {
   logLevel: string;
   holdSeconds: number;
   paymentSecret: string;
+  allowedHosts: string[];
 }
 
 /** Reads the settings once, at startup, so a bad setting stops the server before it takes requests. */
@@ -26,6 +28,7 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
     logLevel: env.LOG_LEVEL ?? 'info',
     holdSeconds: readNumber(env, 'HOLD_SECONDS', HOLD_SECONDS, 3600),
     paymentSecret,
+    allowedHosts: readAllowedHosts(env),
   };
 }
 

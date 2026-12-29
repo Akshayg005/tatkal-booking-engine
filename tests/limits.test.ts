@@ -30,13 +30,13 @@ async function msUntilDropped(t: TestContext, unfinishedRequest: string): Promis
 // These wait for real time limits, so they run side by side.
 describe('time limits', { concurrency: true }, () => {
   it('drops a client that never finishes its headers after about 5 seconds', async (t) => {
-    const ms = await msUntilDropped(t, 'GET /health HTTP/1.1\r\nHost: a\r\nX-Slow: ');
+    const ms = await msUntilDropped(t, 'GET /health HTTP/1.1\r\nHost: localhost\r\nX-Slow: ');
     assert.ok(ms > 4000 && ms < 8000, `took ${ms} ms`);
   });
 
   it('drops a client that never finishes its body after about 10 seconds', async (t) => {
     const ms = await msUntilDropped(
-      t, 'POST /try HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n',
+      t, 'POST /try HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n',
     );
     assert.ok(ms < 13_000, `took ${ms} ms`);
   });

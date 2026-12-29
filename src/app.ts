@@ -2,6 +2,7 @@ import fastify, {
   type FastifyInstance, type FastifyLoggerOptions, type FastifyReply, type FastifyRequest,
 } from 'fastify';
 import type { Pool } from 'pg';
+import { isAllowedHost, readAllowedHosts } from './allowed-hosts.ts';
 import { surviveLostConnections } from './db.ts';
 import { addErrorHandling } from './errors.ts';
 import { logSerializers } from './logging.ts';
@@ -15,9 +16,10 @@ interface AppOptions {
   logger: false | Pick<FastifyLoggerOptions, 'level' | 'stream'>;
   holdSeconds?: number;
   paymentSecret: string; // Shared with the payment provider.
+  allowedHosts?: string[]; // The names under which the server answers. Normally only those of this machine.
 }
 
-export function buildApp({ pool, logger, holdSeconds, paymentSecret }: AppOptions): FastifyInstance {
+export function buildApp({ pool, logger, holdSeconds, paymentSecret, allowedHosts = readAllowedHosts({}) }: AppOptions): FastifyInstance {
   const app = fastify({
     logger: logger && { ...logger, serializers: logSerializers },
     // Our longest valid request needs about half of this. An unfinished body stays in memory, so many slow senders could fill it.
@@ -38,6 +40,11 @@ export function buildApp({ pool, logger, holdSeconds, paymentSecret }: AppOption
   hideUndeclaredHeaders(app);
   refuseUncheckedAnswers(app);
   addErrorHandling(app);
+  app.addHook('onRequest', (request, reply, next) => {
+    if (isAllowedHost(allowedHosts, request.headers.host)) return next();
+    request.log.info('request for another host refused');
+    void reply.code(400).send({ error: 'bad_request', message: 'The server does not answer under this name.' });
+  });
   surviveLostConnections(pool, (reason) => app.log.error({ reason }, 'lost a database connection'));
   closeCleanly(app, pool);
   addHealthRoute(app, pool);

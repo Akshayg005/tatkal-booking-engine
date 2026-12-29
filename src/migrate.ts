@@ -3,7 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { Client } from 'pg';
 
-const FOLDER = path.join(import.meta.dirname, '../migrations');
+export const MIGRATIONS = path.join(import.meta.dirname, '../migrations'); // The folder.
 const LOCK = 20_261_223; // Any fixed number, as long as every runner uses the same one.
 
 /** The database users with few rights, and what they log in with. */
@@ -20,7 +20,7 @@ interface Migration {
  * Either all new files are applied, or none of them. Returns the names of the files it applied.
  */
 export async function migrate(
-  ownerUrl: string, passwords: Passwords, folder = FOLDER, lockTimeout = 30_000,
+  ownerUrl: string, passwords: Passwords, folder = MIGRATIONS, lockTimeout = 30_000,
 ): Promise<string[]> {
   const migrations = await readMigrations(folder);
   // Users belong to the whole PostgreSQL server, not to one database. Locks do not, so runners for different
@@ -79,9 +79,12 @@ async function applyNewFiles(client: Client, migrations: Migration[]): Promise<s
   return fresh.map(({ name }) => name);
 }
 
+export async function readMigrationNames(folder: string): Promise<string[]> {
+  return (await readdir(folder)).filter((name) => name.endsWith('.sql')).sort();
+}
+
 async function readMigrations(folder: string): Promise<Migration[]> {
-  const names = (await readdir(folder)).filter((name) => name.endsWith('.sql')).sort();
-  return Promise.all(names.map(async (name) => {
+  return Promise.all((await readMigrationNames(folder)).map(async (name) => {
     const sql = await readFile(path.join(folder, name), 'utf8');
     return { name, sql, checksum: createHash('sha256').update(sql).digest('hex') };
   }));

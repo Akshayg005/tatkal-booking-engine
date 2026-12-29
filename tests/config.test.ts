@@ -8,6 +8,7 @@ const PAYMENT_SECRET = 'at-least-16-characters';
 test('config has safe defaults', () => {
   assert.deepEqual(readConfig({ DATABASE_URL, PAYMENT_SECRET }), {
     databaseUrl: DATABASE_URL, host: '127.0.0.1', port: 3000, logLevel: 'info', holdSeconds: 300, paymentSecret: PAYMENT_SECRET,
+    allowedHosts: ['127.0.0.1', 'localhost', '[::1]'],
   });
 });
 
@@ -25,6 +26,13 @@ test('config refuses a payment secret that is missing or short, and does not sho
 test('config refuses a port that is not a whole number from 1 to 65535', () => {
   for (const PORT of ['', 'abc', '0', '65536', '30.5', '3000x']) {
     assert.throws(() => readConfig({ DATABASE_URL, PAYMENT_SECRET, PORT }), /PORT/, `PORT "${PORT}"`);
+  }
+});
+
+test('config takes the names of the server, without ports', () => {
+  assert.deepEqual(readConfig({ DATABASE_URL, PAYMENT_SECRET, ALLOWED_HOSTS: 'app, booking.example' }).allowedHosts, ['app', 'booking.example']);
+  for (const ALLOWED_HOSTS of ['', 'app,', 'app:3000', 'http://app', '*', 'App']) {
+    assert.throws(() => readConfig({ DATABASE_URL, PAYMENT_SECRET, ALLOWED_HOSTS }), /ALLOWED_HOSTS/, ALLOWED_HOSTS);
   }
 });
 
