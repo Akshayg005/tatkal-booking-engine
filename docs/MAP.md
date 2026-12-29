@@ -19,7 +19,7 @@ whoever gets none in time hears a clear "busy" ([0024](decisions/0024-one-proces
 - **The measurements:** first without the waiting room, then with it.
 
 The load tool ([0021](decisions/0021-own-load-tool.md)) is built: [rush.ts](../bench/rush.ts) starts the service and the crowd in containers of their own, [people.ts](../bench/people.ts) plays the
-people, and [summary.ts](../bench/summary.ts) turns what they saw into numbers. [people.test.ts](../tests/people.test.ts) tries it against servers whose delays we know.
+people, and [summary.ts](../bench/summary.ts) turns what they saw into numbers, and [check.ts](../bench/check.ts) compares it with the database. [people.test.ts](../tests/people.test.ts) tries it against servers whose delays we know, and [rush-check.test.ts](../tests/rush-check.test.ts) plants violations.
 
 ## Components
 

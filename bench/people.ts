@@ -69,9 +69,13 @@ export interface Plan {
 }
 
 /** One line for each request. Times are in milliseconds, and count from when the request should have been sent. */
-export interface Sent { what: 'hold' | 'pay' | 'cancel'; at: number; late: number; kind: string; took: number }
-/** One line for each person. */
-export interface Visit { number: number; ended: 'held' | 'sold out' | 'refused' | 'no final answer'; took: number; tries: number; booking?: string }
+export interface Sent {
+  what: 'hold' | 'pay' | 'cancel'; at: number; late: number; kind: string; took: number;
+  /** For at most this long, the answer lay unread because this program was busy with others. That time is ours, not the server's. */
+  unread: number;
+}
+/** One line for each person. "asked" is when their last request was due. */
+export interface Visit { number: number; ended: 'held' | 'sold out' | 'refused' | 'no final answer'; took: number; tries: number; asked: number; booking?: string }
 /** "asked" is counted when a request is made, and "sent" is written when it ends, so they show whether one was lost. */
 export interface Report { asked: number; sent: Sent[]; visits: Visit[] }
 
@@ -87,6 +91,9 @@ export async function play(plan: Plan): Promise<Report> {
   const now = () => performance.now() - zero;
   const until = (at: number) => new Promise<void>((resolve) => { setTimeout(resolve, Math.max(0, at - now())); });
   const report: Report = { asked: 0, sent: [], visits: [] };
+  // When the last two rounds began in which this program looked for news. What it reads now has come after the first of them.
+  let rounds: [number, number] = [now(), now()];
+  const watch = setInterval(() => { rounds = [rounds[1], now()]; }, 5);
 
   const send = (what: Sent['what'], at: number, path: string, headers: Record<string, string>, body?: string) => new Promise<Answer>((resolve) => {
     report.asked += 1;
@@ -96,7 +103,7 @@ export async function play(plan: Plan): Promise<Report> {
       if (!open) return;
       open = false;
       clearTimeout(limit);
-      report.sent.push({ what, at: round(at), late: round(late ?? now() - at), kind, took: round(now() - at) });
+      report.sent.push({ what, at: round(at), late: round(late ?? now() - at), kind, took: round(now() - at), unread: round(now() - rounds[0]) });
       resolve({ kind, body: answer });
     };
     const request = http.request({ agent, hostname, port, path, method: 'POST', headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }) } });
@@ -125,22 +132,23 @@ export async function play(plan: Plan): Promise<Report> {
     for (let tries = 1, troubles = 0; ; tries += 1) {
       await until(at);
       const answer = await ask(at);
-      if (isFinal(answer.kind)) return { answer, tries };
+      if (isFinal(answer.kind)) return { answer, tries, asked: at };
       // Somebody was faster: again very soon. Any trouble: after about one pause, then two, up to eight.
       const pause = plan.pause * (answer.kind === '409 just_sold' ? 0.1 + person.random() * 0.4 : Math.min(2 ** troubles++, 8) * (1 + person.random() / 2));
-      at = now() + pause;
-      if (at > first + plan.patience) return { answer: undefined, tries };
+      const next = now() + pause;
+      if (next > first + plan.patience) return { answer: undefined, tries, asked: at };
+      at = next;
     }
   };
 
   const visit = async (number: number) => {
     const person = makePerson(plan.crowd, number);
     const wish = JSON.stringify({ train: plan.train, date: plan.date, class: 'SL', from: person.from, to: person.to, passengerName: 'Asha' });
-    const { answer, tries } = await insist(person, person.arrival, (kind) => /^(201|409 sold_out|4(?!0[89]|29)\d\d\b.*)$/.test(kind),
+    const { answer, tries, asked } = await insist(person, person.arrival, (kind) => /^(201|409 sold_out|4(?!0[89]|29)\d\d\b.*)$/.test(kind),
       (at) => send('hold', at, '/bookings', { 'idempotency-key': person.key }, wish));
     const ended = !answer ? 'no final answer' : answer.kind === '201' ? 'held' : answer.kind === '409 sold_out' ? 'sold out' : 'refused';
     const { id, farePaise } = answer?.body ?? {};
-    report.visits.push({ number, ended, took: round(now() - person.arrival), tries, ...(ended === 'held' && { booking: id }) });
+    report.visits.push({ number, ended, took: round(now() - person.arrival), tries, asked: round(asked), ...(ended === 'held' && { booking: id }) });
     if (ended !== 'held' || person.then === 'leave') return;
     const next = now() + person.after * plan.pause;
     const isDone = (kind: string) => /^(200|4)/.test(kind);
@@ -153,6 +161,7 @@ export async function play(plan: Plan): Promise<Report> {
 
   const numbers = Array.from({ length: plan.crowd.people }, (_, number) => number).filter((number) => number % plan.parts === plan.part);
   await Promise.all(numbers.map(visit));
+  clearInterval(watch);
   agent.destroy();
   return report;
 }

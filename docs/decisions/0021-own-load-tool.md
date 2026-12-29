@@ -26,6 +26,7 @@ Our own, `npm run rush`. A user who waits is one small object and one timer, so 
 
 - **Times count from the plan.** An answer time starts when the request should have been sent, not when it was. The tool also reports how late it
   was itself. If more than 1 in 100 requests was sent more than 50 ms late, the run does not count, because then the tool was the bottleneck.
+  The same limit holds for reading: for each answer the tool notes for how long it may have lain unread while the tool was busy with others, because that would look like a slow server.
 - **Every run can be repeated.** A seed decides who comes when, who wants which journey, and who pays, cancels or does nothing. Only the server's answers differ. Each result carries its
   conditions: commit, limits, pools, number of people and seed.
 - **Every kind of answer is counted by itself,** also time-outs and refused connections, with its own times. Quick refusals would otherwise make the slow successes look good.
@@ -38,7 +39,8 @@ Our own, `npm run rush`. A user who waits is one small object and one timer, so 
   which Docker Desktop passes on ports from Windows, and we would measure that. The database is a new one each time.
 - **Two times for every run, always side by side:** how long the request of somebody who was let in takes, which is what the target is about (0006), and how long people waited from
   their arrival to their final answer, which is what they feel.
-- **At the end, the same check as in the chaos run** looks for violations in the database.
+- **At the end, the same check as in the chaos run** looks for violations in the database. The tool also compares what each person was told with what the database holds. Somebody who heard "sold out" although an earlier
+  request of theirs had made a booking is a violation (I3). Berths taken for people who never got any answer are counted: nobody made a mistake, but those berths stay blocked until the hold ends.
 
 **What it does not show.** A connection is used again by the next user, and a new one is opened only if none is free. Real users would each open their own, over slow and lossy networks.
 And the tool takes processor time that the server could use.

@@ -3,6 +3,6 @@ import { play, type Plan } from './people.ts';
 
 const { asked, sent, visits } = await play(JSON.parse(process.env.PLAN ?? '') as Plan);
 // Lists without names, because a million requests would otherwise be a very long text.
-for (const { what, at, late, kind, took } of sent) process.stdout.write(`${JSON.stringify([what, at, late, kind, took])}\n`);
-for (const { number, ended, took, tries, booking } of visits) process.stdout.write(`${JSON.stringify([number, ended, took, tries, booking ?? null])}\n`);
+for (const { what, at, late, kind, took, unread } of sent) process.stdout.write(`${JSON.stringify([what, at, late, kind, took, unread])}\n`);
+for (const { number, ended, took, tries, asked: at, booking } of visits) process.stdout.write(`${JSON.stringify([number, ended, took, tries, at, booking ?? null])}\n`);
 process.stdout.write(`${asked}\n`); // The last line, so whoever reads this knows that nothing is missing.

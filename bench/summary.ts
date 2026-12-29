@@ -25,7 +25,9 @@ export interface Summary {
   visits: Times;
   lateShare: number; // The share of requests that the tool sent more than 50 ms late.
   late: Times;
-  counts: boolean; // False if the tool was too late to believe the numbers.
+  unreadShare: number; // The share of answers that may have lain unread for more than 50 ms.
+  unread: Times;
+  counts: boolean; // False if the tool was too late, with sending or with reading, to believe the numbers.
   /** For each second of the run. */
   seconds: { second: number; sent: number; served: number; refused: number; failed: number; p99: number }[];
 }
@@ -37,6 +39,7 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
   const isServed = ({ what, kind }: Sent) => what === 'hold' && (kind === '201' || kind === '409 sold_out');
   const isRefused = ({ kind }: Sent) => kind === '503 busy' || kind === '409 just_sold';
   const lateShare = sent.filter(({ late }) => late > LATE).length / sent.length;
+  const unreadShare = sent.filter(({ unread }) => unread > LATE).length / sent.length;
   const rows = Map.groupBy(sent.filter(({ what }) => what === 'hold'), ({ at }) => Math.floor(at / 1_000 / secondsPerRow));
   return {
     requests: sent.length,
@@ -47,7 +50,9 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
     visits: timesOf(visits.filter(({ ended }) => ended !== 'no final answer').map(({ took }) => took)),
     lateShare,
     late: timesOf(sent.map(({ late }) => late)),
-    counts: lateShare <= 0.01,
+    unreadShare,
+    unread: timesOf(sent.map(({ unread }) => unread)),
+    counts: lateShare <= 0.01 && unreadShare <= 0.01,
     seconds: [...rows].sort(([a], [b]) => a - b).map(([row, group]) => {
       const served = group.filter(isServed);
       const refused = group.filter(isRefused).length;

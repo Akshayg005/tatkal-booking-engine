@@ -57,7 +57,8 @@ test('a fixed delay of the server comes out as that delay', async (t) => {
   const { sent, visits } = await start(server, crowd(300, 1));
   const took = sent.map((each) => each.took);
   t.diagnostic(`median ${percentile(took, 50)} ms, slowest ${percentile(took, 100)} ms`);
-  assert.ok(percentile(took, 0) >= 199 && percentile(took, 50) < 400, `${percentile(took, 0)} to ${percentile(took, 50)} ms`); // About 215 on a quiet machine.
+  // Node counts whole milliseconds, so both the timer that sends and the one that answers can end up to 1 ms early. On a quiet machine half take about 215.
+  assert.ok(percentile(took, 0) >= 198 && percentile(took, 50) < 400, `${percentile(took, 0)} to ${percentile(took, 50)} ms`);
   assert.equal(visits.filter(({ ended }) => ended === 'sold out').length, 300);
 });
 
@@ -88,9 +89,23 @@ test('what the tool could not send in time is counted, and makes the run worthle
   assert.equal(few.counts, false);
   const enough = summarize([await start(server, crowd(50, 0.5))], 1);
   assert.ok(enough.lateShare < 0.5, String(enough.lateShare)); // Nothing is late on a quiet machine.
-  const lateBy = (late: number) => ({ what: 'hold' as const, at: 0, late, kind: '201', took: 300 });
-  const oneIn = (requests: number) => summarize([{ asked: requests, sent: Array.from({ length: requests }, (_, each) => lateBy(each === 0 ? 51 : 50)), visits: [] }], 1);
-  assert.deepEqual([oneIn(100).counts, oneIn(99).counts], [true, false]);
+  for (const what of ['late', 'unread']) { // One in a hundred may be more than 50 ms late, and no more.
+    const by = (delay: number) => ({ what: 'hold' as const, at: 0, late: 0, kind: '201', took: 300, unread: 0, [what]: delay });
+    const oneIn = (requests: number) => summarize([{ asked: requests, sent: Array.from({ length: requests }, (_, each) => by(each === 0 ? 51 : 50)), visits: [] }], 1);
+    assert.deepEqual([oneIn(100).counts, oneIn(99).counts], [true, false], what);
+  }
+});
+
+test('answers that come while the tool itself is busy are counted as unread, and not only as slow', async (t) => {
+  const { server } = await openServer(t, (reply) => { setTimeout(() => reply(409, { error: 'sold_out' }), 300); });
+  setTimeout(() => { for (const end = performance.now() + 400; performance.now() < end;); }, 700); // This program does nothing else in that time.
+  const report = await start(server, crowd(400, 1));
+  const summary = summarize([report], 1);
+  const busy = report.sent.filter(({ unread }) => unread > 200);
+  t.diagnostic(`${busy.length} of ${report.sent.length} answers may have lain there for more than 200 ms, median ${summary.unread.p50} ms`);
+  assert.ok(busy.length > 60, String(busy.length)); // 400 people a second, and 0.3 seconds for each: about 120 answers were on their way.
+  assert.ok(summary.unread.p50 < 50, String(summary.unread.p50)); // The others are not blamed on the tool.
+  assert.equal(summary.counts, false);
 });
 
 test('somebody without a clear answer sends the same key again, and every kind of answer is counted', async (t) => {

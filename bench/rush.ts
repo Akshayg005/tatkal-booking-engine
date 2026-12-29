@@ -17,6 +17,7 @@ import { Client } from 'pg';
 import { findProblemsNow } from '../chaos/check.ts';
 import { createPools } from '../src/db.ts';
 import { migrate } from '../src/migrate.ts';
+import { compareWithTold, type Comparison } from './check.ts';
 import { makePerson, type Crowd, type Plan, type Report, type Sent, type Visit } from './people.ts';
 import { summarize, timesOf, type Summary, type Times } from './summary.ts';
 
@@ -77,17 +78,20 @@ async function startService(): Promise<void> {
   await docker('build', '--quiet', '--tag', 'tatkal-rush', '.');
   await docker('network', 'create', NAME);
   await docker('run', '--detach', '--name', `${NAME}-db`, '--network', NAME, '--network-alias', 'db', ...LIMITS.db, ...LOGS, '--publish', '127.0.0.1::5432',
-    ...env({ POSTGRES_USER: 'booking', POSTGRES_PASSWORD: 'only-for-rush', POSTGRES_DB: 'booking' }), postgres, 'postgres', '-c', 'log_min_error_statement=panic', '-c', 'log_error_verbosity=terse');
+    ...env({ POSTGRES_USER: 'booking', POSTGRES_PASSWORD: 'only-for-rush', POSTGRES_DB: 'booking' }), postgres, 'postgres', '-c', 'log_min_error_statement=panic', '-c', 'log_error_verbosity=terse',
+    '-c', 'shared_preload_libraries=pg_stat_statements', '-c', 'pg_stat_statements.track=all', '-c', 'pg_stat_statements.track_utility=off'); // Counts what each statement costs. Only here.
   ownerUrl = `postgres://booking:only-for-rush@${await docker('port', `${NAME}-db`, '5432')}/booking`;
   await until('PostgreSQL', () => asOwner((owner) => owner.query('SELECT 1')));
   await migrate(ownerUrl, PASSWORDS);
   await asOwner(async (owner) => {
+    await owner.query('CREATE EXTENSION pg_stat_statements');
     await owner.query("INSERT INTO trains VALUES ($1, 'Rush Express')", [TRAIN]);
     await owner.query('INSERT INTO stops SELECT $1, position - 1, station FROM unnest($2::text[]) WITH ORDINALITY AS s (station, position)', [TRAIN, crowd.stations]);
     await owner.query("INSERT INTO fares VALUES ($1, 'SL', 15000)", [TRAIN]);
     await owner.query("INSERT INTO berths (train_number, class, coach, number) SELECT $1, 'SL', 'S' || (n / 72 + 1), n % 72 + 1 FROM generate_series(0, $2::integer - 1) AS n", [TRAIN, BERTHS]);
     await owner.query('INSERT INTO runs (train_number, departs_on) VALUES ($1, $2)', [TRAIN, DATE]);
     await owner.query('ANALYZE'); // As setup.ts does.
+    await owner.query('SELECT pg_stat_statements_reset()');
   });
   const program = (name: string, limits: string[], settings: Record<string, string>, ...command: string[]) =>
     docker('run', '--detach', '--name', `${NAME}-${name}`, '--network', NAME, '--network-alias', name, ...limits, ...FEW_FREEDOMS, ...LOGS, ...env(settings), 'tatkal-rush', ...command);
@@ -104,10 +108,10 @@ async function playPart(part: number, startAt: number): Promise<Report> {
     '--volume', `${path.join(root, 'bench')}:/app/bench:ro`, ...env({ PLAN: JSON.stringify(plan) }), 'tatkal-rush', 'node', 'bench/people-start.ts'], { stdio: ['ignore', 'pipe', 'inherit'] });
   const report: Report = { asked: -1, sent: [], visits: [] };
   for await (const line of createInterface({ input: child.stdout })) {
-    const values = JSON.parse(line) as number | [string, number, number, string, number] | [number, Visit['ended'], number, number, string | null];
+    const values = JSON.parse(line) as number | [string, number, number, string, number, number] | [number, Visit['ended'], number, number, number, string | null];
     if (typeof values === 'number') report.asked = values;
-    else if (typeof values[0] === 'string') report.sent.push({ what: values[0] as Sent['what'], at: values[1] as number, late: values[2], kind: values[3] as string, took: values[4] as number });
-    else report.visits.push({ number: values[0], ended: values[1] as Visit['ended'], took: values[2], tries: values[3] as number, ...(values[4] !== null && { booking: String(values[4]) }) });
+    else if (typeof values[0] === 'string') report.sent.push({ what: values[0] as Sent['what'], at: values[1] as number, late: values[2], kind: values[3] as string, took: values[4], unread: values[5] as number });
+    else report.visits.push({ number: values[0], ended: values[1] as Visit['ended'], took: values[2], tries: values[3] as number, asked: values[4], ...(values[5] !== null && { booking: String(values[5]) }) });
   }
   if (report.asked !== report.sent.length) throw new Error(`program ${part} of the crowd made ${report.asked} requests, but reported ${report.sent.length}`);
   return report;
@@ -128,21 +132,23 @@ function watchContainers(): () => Record<string, Times> {
 }
 
 /** What may never happen, whatever the load. Looks into the database, and compares it with what the people were told. */
-async function findViolations(visits: Visit[]): Promise<string[]> {
-  const held = visits.filter(({ ended }) => ended === 'held');
-  const violations = await asOwner(async (owner) => {
+async function findViolations(visits: Visit[], startAt: number): Promise<Comparison> {
+  const told = visits.map(({ number: each, ended, booking, asked }) => ({ key: makePerson(crowd, each).key, ended, booking, askedAt: startAt + asked }));
+  const { violations, ...holds } = await asOwner(async (owner) => {
     const found = [...await findProblemsNow(owner)].map(([rule, cases]) => `${rule}: ${cases.join(', ')}`);
-    const { rows } = await owner.query<{ rule: string; count: number }>(`
-      WITH told AS (SELECT * FROM unnest($1::uuid[], $2::uuid[]) AS t (key, id)), keys AS (SELECT unnest($3::uuid[]) AS key)
-      SELECT 'I3: somebody was told of a booking that is not there, or not theirs' AS rule, count(*)::integer FROM told LEFT JOIN bookings k ON k.id = told.id AND k.idempotency_key = told.key WHERE k.id IS NULL
-      UNION ALL SELECT 'I3: a booking that nobody asked for', count(*)::integer FROM bookings k WHERE NOT EXISTS (SELECT FROM keys WHERE key = k.idempotency_key)
-      UNION ALL SELECT 'I6: a payment is neither used nor refunded, or both', count(*)::integer FROM payments p
-        WHERE EXISTS (SELECT FROM bookings WHERE payment_id = p.id AND status = 'confirmed') = EXISTS (SELECT FROM outbox WHERE payment_id = p.id AND kind = 'refund')`,
-    [held.map((visit) => makePerson(crowd, visit.number).key), held.map(({ booking }) => booking), Array.from({ length: crowd.people }, (_, each) => makePerson(crowd, each).key)]);
-    return [...found, ...rows.filter(({ count }) => count > 0).map(({ rule, count }) => `${rule}: ${count}`)];
+    const compared = await compareWithTold(owner, told);
+    return { ...compared, violations: [...found, ...compared.violations] };
   });
   if (visits.length !== crowd.people) violations.push(`the tool lost somebody: ${visits.length} of ${crowd.people} people came back`);
-  return violations;
+  return { violations, ...holds };
+}
+
+/** Which statements cost the most in the database, with those inside triggers by themselves. */
+async function readStatements(): Promise<Record<string, unknown>[]> {
+  return asOwner(async (owner) => (await owner.query<Record<string, unknown>>(`
+    SELECT left(regexp_replace(query, '\\s+', ' ', 'g'), 70) AS statement, calls::integer, round(total_exec_time)::integer AS "ms in all", round(mean_exec_time::numeric, 2)::float AS "ms each",
+      (shared_blks_hit / calls)::integer AS "blocks each", rows::integer
+    FROM pg_stat_statements WHERE userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user) ORDER BY total_exec_time DESC LIMIT 12`)).rows);
 }
 
 /** What the server and the worker logged as an error, and how often. */
@@ -177,7 +183,11 @@ function print(summary: Summary, busy: Record<string, Times>): void {
   console.log('\nEvery request, by its answer. Times count from when it should have been sent.');
   console.table(Object.fromEntries(summary.kinds.map(({ what, kind, ...rest }) => [`${what}: ${kind}`, times(rest)])));
   console.log('Hold requests that were served, and whole visits from arrival to final answer:');
-  console.table({ 'served requests': times(summary.served), 'whole visits': times(summary.visits), 'the tool was late by': times(summary.late) });
+  const [berths, soldOut] = ['201', '409 sold_out'].map((kind) => summary.kinds.find((each) => each.what === 'hold' && each.kind === kind) ?? timesOf([]));
+  console.table({
+    'served requests': times(summary.served), '  of these, a berth (201)': times(berths as Times), '  of these, "sold out"': times(soldOut as Times), 'whole visits': times(summary.visits),
+    'the tool was late by': times(summary.late), 'an answer lay unread for': times(summary.unread),
+  });
   console.log('Second by second:');
   console.table(summary.seconds.map(({ p99, ...rest }) => ({ ...rest, 'served, 99% in ms': ms(p99) })));
   console.log('Busy, in % of one processor core:');
@@ -197,11 +207,16 @@ try {
   const busy = stopWatching();
   const summary = summarize(reports, Math.max(1, Math.round(crowd.seconds / 30)));
   const errors = await readErrors();
-  const violations = await findViolations(reports.flatMap(({ visits }) => visits));
+  const { violations, ...holds } = await findViolations(reports.flatMap(({ visits }) => visits), startAt);
+  const statements = await readStatements();
   print(summary, busy);
+  console.log('The statements that took most of the time in the database (blocks are 8 kB, read from memory):');
+  console.table(statements);
+  console.log(`Berths taken for people who never got an answer: ${holds.berthsNobodyKnowsOf}. Booked by a copy that had been cut off, while a later one was being answered: ${holds.bookedMeanwhile}.`);
   console.log('Errors in the logs of the server and the worker:', errors);
-  if (options.json) await writeFile(options.json, `${JSON.stringify({ conditions, summary, busy, errors, violations }, undefined, 2)}\n`);
-  if (!summary.counts) console.log(`This run does NOT count: ${(summary.lateShare * 100).toFixed(1)}% of the requests were sent more than 50 ms late, so the tool was too slow.`);
+  if (options.json) await writeFile(options.json, `${JSON.stringify({ conditions, summary, busy, statements, ...holds, errors, violations }, undefined, 2)}\n`);
+  const percent = (share: number) => `${(share * 100).toFixed(1)}%`;
+  if (!summary.counts) console.log(`This run does NOT count: the tool was too slow. It sent ${percent(summary.lateShare)} of the requests more than 50 ms late, and may have left ${percent(summary.unreadShare)} of the answers unread for longer than that.`);
   if (violations.length > 0) {
     console.log('VIOLATIONS:', violations);
     process.exitCode = 1;
