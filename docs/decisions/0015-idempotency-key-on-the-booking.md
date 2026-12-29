@@ -19,25 +19,26 @@ same request, so that it never books twice (I3)?
 
 ## Decision
 
-The first one. The request header `Idempotency-Key` holds a UUID that the client makes for each booking it wants, and sends again
+The first one. The request header `Idempotency-Key` holds a random UUID (version 4 or 7) that the client makes for each booking it wants, and sends again
 with every repeat. The booking and its key are one row, saved at the same moment, so there is never one without the other.
 A unique rule, `one_booking_per_key`, has the last word, as for I1.
 
 | Situation | Answer |
 |---|---|
-| No key, or not a UUID | 400 `bad_request`. It is required, because an optional key would make I3 optional too |
+| No key, or not a random UUID | 400 `bad_request`. It is required, because an optional key would make I3 optional too |
 | The same request again | 201 with the same booking. If it has been cancelled since then, it says so |
 | Two copies at the same moment | The second one waits for the first and then gets the same booking |
 | The same key for a different journey, class or name | 422 `key_reused`, and nothing is booked |
-| The first request was refused | Nothing was stored, so a repeat simply tries again |
+| The first request was refused | Nothing was stored, so a repeat simply tries again. After `just_sold`, keep the key too: another copy may still be on its way |
 | Our server gave a 500, or no answer came | The berth may be sold. Repeating with the same key gives the booking, or makes it |
 
 - **Keys never expire.** They live as long as the booking does, so even a very late repeat is safe.
 - **Headers in our route rules.** Every client sends headers that we do not know, so they cannot be refused like unknown fields in
-  a body. Instead, a route declares the headers it uses, and its code sees only those.
+  a body. Instead, a route declares the headers it uses, and its code sees only those in `request.headers`.
 
 The header's name comes from an [IETF draft](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/) that is not
-a standard yet. It puts the key in quotes, which we do not. Like the draft, we answer 400 for a missing key and 422 for a reused one.
+a standard yet. It puts the key in quotes, which we do not. Like the draft, we answer 400 for a missing key and 422 for a reused one. For a
+second copy that arrives while the first is still running, the draft suggests 409. Ours waits instead, and gives both the booking.
 
 ## Akshay's reasoning
 

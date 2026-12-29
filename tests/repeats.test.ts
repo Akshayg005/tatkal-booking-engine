@@ -118,3 +118,11 @@ test('I3: the database refuses a second booking with the same key, or one withou
     /idempotency_key/);
   });
 });
+
+test('I3: a key that is easy to guess is refused', async (t) => {
+  const { send, sold } = await setUp(t, 1);
+  for (const key of ['00000000-0000-0000-0000-000000000000', 'ffffffff-ffff-ffff-ffff-ffffffffffff', '6ba7b810-9dad-11d1-80b4-00c04fd430c8']) {
+    assert.equal((await send(key)).statusCode, 400, key);
+  }
+  assert.deepEqual(await sold(), []);
+});

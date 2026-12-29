@@ -22,8 +22,10 @@ The server tries again, with a random one of the free berths. The first try stil
 train fills up in order, and only buyers who really clash are spread out.
 
 - **No waiting in between.** A loser has already waited for the winner to finish, so the picture is new.
-- **It stops after one second.** No new try starts later than that. The buyer then gets 409 `just_sold` and may try again.
-- **"Sold out" is the truth.** Every try looks again, so a buyer who loses the last berth hears `sold_out`, not "try again".
+- **It stops after one second.** No new try starts later than that. The buyer then gets 409 `just_sold` and may try again. But if
+  the faster buyer was a copy of the same request, the answer is that copy's booking (0015).
+- **"Sold out" is the truth.** Every try looks again, so a buyer who loses the last berth hears `sold_out`, not "try again", unless the
+  second is over.
 
 ## Akshay's reasoning
 

@@ -27,6 +27,7 @@ export interface Booking {
 export type BookingRefusal = 'no_such_train' | 'no_such_journey' | 'sold_out' | 'just_sold' | 'key_reused';
 
 // Dates leave PostgreSQL as text, because pg would turn them into a moment in the server's own time zone.
+// The query around it must define a part named "booking" first.
 const DESCRIBE_BOOKING = `
   SELECT k.id, CASE WHEN k.cancelled_at IS NULL THEN 'confirmed' ELSE 'cancelled' END AS status,
     k.train_number AS train, to_char(r.departs_on, 'YYYY-MM-DD') AS date,
@@ -45,13 +46,15 @@ const DESCRIBE_BOOKING = `
 export async function book(
   pool: Pool, wanted: NewBooking, key: string, tryOnce = tryToBook,
 ): Promise<Booking | BookingRefusal> {
-  const deadline = performance.now() + RETRY_FOR;
   const journey = await findJourney(pool, wanted);
   if (typeof journey === 'string') return journey;
+  const deadline = performance.now() + RETRY_FOR; // Only now, because findJourney may have waited for a free connection.
   let result = await tryOnce(pool, journey, wanted, key, 'first');
   while (result === 'just_sold' && performance.now() < deadline) {
     result = await tryOnce(pool, journey, wanted, key, 'random');
   }
+  // The faster buyer may have been a copy of this very request. Then this last try finds its booking, and books nothing.
+  if (result === 'just_sold' && await hasBooking(pool, key)) result = await tryOnce(pool, journey, wanted, key, 'random');
   return result;
 }
 
@@ -74,8 +77,9 @@ export async function tryToBook(
     ), new AS (
       INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
       SELECT $2, $1, free.id, $4, $5, $6, $7 FROM free
-      -- The key may have a booking already. Or somebody is taking the same berth, or using the same key, right now. Then
-      -- PostgreSQL waits for them, and leaves ours out if theirs was saved: the database has the last word (I1, I3).
+      WHERE NOT EXISTS (SELECT FROM earlier) -- A repeat must not wait for the sale of a berth that it does not need.
+      -- Somebody may be taking the same berth, or using the same key, right now. Then PostgreSQL waits for them, and leaves
+      -- ours out if theirs was saved: the database has the last word (I1, I3).
       ON CONFLICT DO NOTHING
       RETURNING *
     ), booking AS (
@@ -85,6 +89,7 @@ export async function tryToBook(
       SELECT FROM earlier e JOIN berths b ON b.id = e.berth_id
       WHERE (e.run_id, b.class, e.from_stop, e.to_stop, e.passenger_name) <> ($1, $3, $4, $5, $6)
     ) AS reused
+    -- one_row makes sure that there is an answer even if there is no booking to describe.
     FROM (SELECT) one_row LEFT JOIN (${DESCRIBE_BOOKING}) described ON true`,
   [journey.runId, wanted.train, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName, key, choice === 'random']);
   const [row] = rows;
@@ -93,6 +98,11 @@ export async function tryToBook(
   if (reused) return 'key_reused';
   if (booking.id !== null) return booking;
   return sawFreeBerth ? 'just_sold' : 'sold_out';
+}
+
+async function hasBooking(pool: Pool, key: string): Promise<boolean> {
+  const { rowCount } = await pool.query('SELECT FROM bookings WHERE idempotency_key = $1', [key]);
+  return rowCount === 1;
 }
 
 export async function findBooking(pool: Pool, id: string): Promise<Booking | undefined> {

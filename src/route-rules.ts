@@ -69,14 +69,17 @@ export function requireSchema(route: RouteOptions): void {
 
 /**
  * Every client sends headers that we do not know, so they cannot be refused like unknown fields in a body. Instead, a
- * route's code sees only the headers that the route declares, and those have been checked.
+ * route's handler finds in request.headers only those that the route declares, and they have been checked. Fastify's own way to set
+ * request.headers can only add to them, so the property itself is replaced. It stays configurable, because Fastify runs this
+ * hook a second time if a handler calls reply.callNotFound().
  */
 export function hideUndeclaredHeaders(app: FastifyInstance): void {
   app.addHook('preHandler', (request, _reply, done) => { // Runs after the checks.
     const schema = request.routeOptions.schema?.headers;
     const names = isObject(schema) && isObject(schema.properties) ? Object.keys(schema.properties) : [];
     const { headers } = request;
-    Object.defineProperty(request, 'headers', { value: Object.fromEntries(names.map((name) => [name, headers[name]])) });
+    const value = Object.fromEntries(names.map((name) => [name, headers[name]]));
+    Object.defineProperty(request, 'headers', { value, configurable: true });
     done();
   });
 }

@@ -61,6 +61,12 @@ test('a route sees only the headers that it declares, and checks them', async (t
   assert.deepEqual(seen, [{}, { 'x-key': 'abc' }]);
 });
 
+test('a route can still answer that there is nothing at its address', async (t) => {
+  const app = appForTest(t);
+  app.get('/gone', { schema: answer }, (_request, reply) => { reply.callNotFound(); }); // Runs the hook for headers a second time.
+  assert.equal((await app.inject({ method: 'GET', url: '/gone' })).statusCode, 404);
+});
+
 test('a header schema that leaves something open cannot be added', (t) => {
   const app = appForTest(t);
   const text = { type: 'string' };

@@ -38,7 +38,10 @@ const runLock: Strategy = {
   }), ...rest),
 };
 
-/** Locks the berth it picks, and passes over berths that others have locked. */
+/**
+ * Locks the berth it picks, and passes over berths that others have locked. Not safe without the rule in the database: a buyer can
+ * get the lock just after a sale that their look, a moment earlier, did not see.
+ */
 const berthLock: Strategy = {
   // It remembers what the look found before any lock. Others may have locked every free berth, and not get them in the
   // end, so finding nothing to lock does not mean "sold out".

@@ -10,16 +10,17 @@ simulated, on one laptop that also runs the server and the database.
 
 ## Start it
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, and ports 3000 and 5432 must be free. Tested with
+You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, and free ports 3000 and 5432. Tested with
 Docker 29 and Compose 5.8. Docker older than version 25 will not work.
-
-If port 5432 is taken, or Docker says "ports are not available", create a file named `.env` with another port, such as `DB_PORT=15432`.
 
 ```sh
 git clone https://github.com/Akshayg005/tatkal-booking-engine.git
 cd tatkal-booking-engine
 docker compose up --build --wait --detach
 ```
+
+If port 5432 is taken, or Docker says "ports are not available", create a file named `.env` next to `compose.yaml` with the line
+`DB_PORT=15432`, or another free port. Then run the last command again.
 
 This starts PostgreSQL, creates the tables and a demo train, then starts the server. Check it:
 
@@ -41,9 +42,9 @@ curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
 
 The answer holds the coach, the berth and an `id`. On a fresh start, the berth is S1-1.
 
-The `idempotency-key` is a UUID that the client makes for each booking it wants. Send exactly the same request again: you get the
-same booking, not a second one. After an error of ours (5xx), or no answer at all, always repeat with the same key, because the
-berth may have been sold.
+The `idempotency-key` is a random UUID that the client makes for each booking it wants, and keeps secret. The keys on this page are
+only examples. Send exactly the same request again: you get the same booking, not a second one. After an error of ours (5xx), the
+answer "please send the same request again", or no answer at all, always repeat with the same key, because the berth may have been sold.
 
 Now book the rest of the journey, from PRYJ to DDU, for someone else:
 

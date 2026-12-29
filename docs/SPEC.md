@@ -15,9 +15,9 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 | Invariant | Named tests |
 |---|---|
 | I1, one buyer at a time | In [invariants.test.ts](../tests/invariants.test.ts): "I1: random bookings and cancellations never sell a berth twice" and "I1: the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "I1: a berth is sold again only for segments that do not overlap" |
-| I1, buyers at the same moment | In [bookings.test.ts](../tests/bookings.test.ts): "I1: when another sale of the last berth finishes first, the slower buyer hears that it is sold out". In [races.test.ts](../tests/adversarial/races.test.ts): "I1: bookings racing with repeated cancellations never sell a berth twice, and every answer is true". `npm run bench` adds heavier races |
+| I1, buyers at the same moment | In [bookings.test.ts](../tests/bookings.test.ts): "I1: when another sale of the last berth finishes first, the slower buyer hears that it is sold out". In [races.test.ts](../tests/adversarial/races.test.ts): "I1: bookings racing with repeated cancellations never sell a berth twice, and every answer is true". In [waiting-buyers.test.ts](../tests/adversarial/waiting-buyers.test.ts): "I1: when a sale is undone, the buyers who waited for it share the berth, and every answer is true". `npm run bench` adds heavier races |
 | I2, I4, I6 | None yet. Holds, the waitlist and payments arrive in Gate 3 |
-| I3, retried requests | All tests in [repeats.test.ts](../tests/repeats.test.ts) whose name starts with "I3" |
+| I3, retried requests | All tests in [repeats.test.ts](../tests/repeats.test.ts) and [adversarial/repeats.test.ts](../tests/adversarial/repeats.test.ts) whose name starts with "I3" |
 | I3, payments | None yet. Payments arrive in Gate 3 |
 | I5 | None yet. The README has no measured numbers |
 
@@ -25,7 +25,7 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 
 ## Target numbers
 
-Goals, not measurements. Nothing has been measured yet.
+Goals, not measurements. None of these has been measured yet.
 
 | Target | Value | Checked at | Record |
 |---|---|---|---|

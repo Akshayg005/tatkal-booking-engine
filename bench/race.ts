@@ -138,7 +138,10 @@ async function playRound(record: RaceRecord): Promise<void> {
   await Promise.all(pools.map((pool) => pool.end()));
 }
 
-/** Prints one line of the table. True when nobody shares a berth, nothing failed, and the answers match the database. */
+/**
+ * Prints one line of the table. A try that finds nothing free ("sold out") does not go for a berth. Returns true when nobody shares
+ * a berth, nothing failed, and the answers match the database.
+ */
 async function report({ way, database, counts, errors, times, speeds, seconds, tries, next }: RaceRecord): Promise<boolean> {
   times.sort((a, b) => a - b);
   const slowest = (share: number) => (times[Math.ceil(times.length * share) - 1] ?? NaN).toFixed(0);
@@ -154,7 +157,7 @@ async function report({ way, database, counts, errors, times, speeds, seconds, t
   console.log(`| ${[
     way, seconds.toFixed(0), next, (next / seconds).toFixed(0), `${Math.min(...speeds).toFixed(0)} to ${Math.max(...speeds).toFixed(0)}`,
     (counts.sold / seconds).toFixed(0), slowest(0.5), slowest(0.99), slowest(1), counts.sold, counts.sold_out, counts.just_sold, counts.failed,
-    tries, (tries / next).toFixed(1), check?.twice,
+    tries, tries - counts.sold_out, (tries / next).toFixed(1), check?.twice,
   ].join(' | ')} |`);
   return check?.twice === 0 && counts.failed === 0 && answersMatch;
 }
@@ -162,8 +165,8 @@ async function report({ way, database, counts, errors, times, speeds, seconds, t
 console.log(`${new Date().toISOString()}, ${cpus()[0]?.model}, ${LANES} buyers at once, ${options['without-rule'] ? 'WITHOUT' : 'with'} the rule in the database, `
   + `${options['fast-saves'] ? 'NOT waiting' : 'waiting'} for the disk, rounds: ${ROUNDS}`);
 console.log('Times are in milliseconds, from the request to the final answer.\n');
-console.log('| Way | Seconds | Buyers answered | Answered per second | In its slowest and fastest round | Berths sold per second | Middle time | Slowest 1% from | Slowest | Sold | Sold out | Try again | Failed | Tries | Tries per buyer | Clashing sales |');
-console.log(`|${'---|'.repeat(16)}`);
+console.log('| Way | Seconds | Buyers answered | Answered per second | In its slowest and fastest round | Berths sold per second | Middle time | Slowest 1% from | Slowest | Sold | Sold out | Try again | Failed | Tries | Went for a berth | Tries per buyer | Clashing sales |');
+console.log(`|${'---|'.repeat(17)}`);
 await asOwner('postgres', async (owner) => {
   // Two benchmarks at once would delete each other's databases, and slow each other down. The number is any fixed one.
   const { rows } = await owner.query<{ free: boolean }>('SELECT pg_try_advisory_lock(20261227) AS free');

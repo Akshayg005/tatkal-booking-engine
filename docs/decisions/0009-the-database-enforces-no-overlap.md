@@ -25,8 +25,8 @@ The database has the last word.
 The code picks the first free berth, by coach and then berth number. Coaches are sorted as text, so S10 comes before S2.
 
 If another buyer is taking the same berth at that moment, PostgreSQL waits for that sale to finish. If it is saved, our
-insert is left out (`ON CONFLICT DO NOTHING`), and the client gets 409 `just_sold` and can try again. If it is undone,
-ours goes through. Whether the server retries by itself is a Gate 2 decision.
+insert is left out (`ON CONFLICT DO NOTHING`), and the server tries another free berth (0014, decided in Gate 2). If it is undone,
+ours goes through.
 
 The rule needs PostgreSQL's own `btree_gist` extension, which lets one index compare run and berth numbers as well as ranges.
 

@@ -23,6 +23,8 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - name: Check that every way in the benchmark still works
+        run: npm run bench -- --seconds 6
       - name: Start everything with the one command
         run: docker compose up --build --wait --detach
       - name: Ask the running server if it is healthy

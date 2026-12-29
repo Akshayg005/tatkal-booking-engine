@@ -31,6 +31,7 @@ flowchart LR
 | Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql) |
 | Connections to the database | [db.ts](../src/db.ts) |
 | PostgreSQL, and how everything starts | [compose.yaml](../compose.yaml), [Dockerfile](../Dockerfile) |
+| The port of the database on this machine | `DB_PORT` in an optional `.env`, read by compose.yaml and by [database-server.ts](../tests/database-server.ts) |
 | CI | [ci.yml](../.github/workflows/ci.yml) |
 
 ## Tables

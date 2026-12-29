@@ -161,6 +161,11 @@ test('buyers who lose the same berth all get another one, spread over the free b
   assert.ok(Math.max(...berths) > 9, `berths ${berths.join()}`);
 });
 
+test('a buyer who has lost for half a second still gets another berth', async (t) => {
+  const [response] = await bookBehindAnother(t, 'COMMIT', { berths: 2, holdFor: 500 });
+  assert.equal(response?.statusCode, 201, response?.body);
+});
+
 test('a buyer who has lost for more than a second is asked to try again', async (t) => {
   const [response] = await bookBehindAnother(t, 'COMMIT', { berths: 2, holdFor: 1100 });
   assert.ok(response);

@@ -6,4 +6,4 @@ const settings = fileURLToPath(new URL('../.env', import.meta.url));
 if (existsSync(settings)) process.loadEnvFile(settings);
 
 /** Where the PostgreSQL server of compose.yaml can be reached from this machine. */
-export const DATABASE_SERVER = `127.0.0.1:${process.env.DB_PORT ?? '5432'}`;
+export const DATABASE_SERVER = `127.0.0.1:${process.env.DB_PORT || '5432'}`;
