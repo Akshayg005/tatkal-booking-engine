@@ -29,7 +29,7 @@
   `npm run chaos` kills servers, workers and PostgreSQL during all of this, and the data was right afterwards.
   The length of a line no longer matters for freeing a berth, and a class whose holds cannot be ended no longer holds up the other trains.
   The server and the worker refuse to run on tables that are older than their version, and the server and the simulated provider answer only under their own names.
-  Next: the last checks. The demos are ready.
+  Next: whatever the security audit and the adversary find in the latest changes. The demos are ready.
 - Akshay accepts or changes the records 0016 to 0020, and the code follows. Then the sign-off of Gates 2 and 3.
 
 ## To settle in later gates
