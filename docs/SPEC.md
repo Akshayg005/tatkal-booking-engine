@@ -26,6 +26,11 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 
 `npm test` runs all of them, with 200 random sequences. `npm run test:invariants -- 5000` runs 5,000.
 
+`npm run chaos` checks I1, I2, I3, I4 and I6 in the data after servers, workers and PostgreSQL were killed many times in the middle of their work.
+[chaos-check.test.ts](../tests/chaos-check.test.ts) proves that each of its rules notices a broken row. The kills come at random moments, so the run
+finds damage that lasts, but can miss a gap of a millisecond or a rare race. The tests above aim at those directly. Killing PostgreSQL is
+also not the same as a power cut, because the operating system keeps what was already written.
+
 ## Target numbers
 
 Goals, not measurements. None of these has been measured yet.

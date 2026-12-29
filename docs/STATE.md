@@ -26,7 +26,8 @@
 
 - Gate 3, built so far: holds with a price and a deadline, payments that confirm them or are marked for a refund, the worker that ends
   overdue holds, pays refunds back and tells passengers, the simulated outside world, and the waitlist. All of them start with the one command.
-  Next: the chaos run and the demos.
+  `npm run chaos` kills servers, workers and PostgreSQL during all of this, and the data was right afterwards.
+  Next: a limit on how often a promotion tries again after a deadlock, and the demos.
 - Akshay accepts or changes the records 0016 to 0020, and the code follows. Then the sign-off of Gates 2 and 3.
 
 ## To settle in later gates

@@ -49,4 +49,6 @@ Truth: docs/SPEC.md, docs/decisions/, docs/VERSIONS.md, docs/MAP.md.
 - Test: `npm test` (starts the database container first; needs Docker running)
 - Lint: `npm run lint`
 - Typecheck: `npm run typecheck`
-- Bench: `npm run bench` (about 6 minutes; close other programs first). Chaos: added at Gate 3.
+- Bench: `npm run bench` (about 6 minutes; close other programs first)
+- Chaos: `npm run chaos` (about a minute and a half; needs Docker running and the PostgreSQL image. It starts its own database
+  container and removes it again, so it never touches the one from compose.yaml)

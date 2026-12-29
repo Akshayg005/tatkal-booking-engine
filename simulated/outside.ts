@@ -9,6 +9,8 @@ export interface OutsideOptions {
   serverUrl: string; // Where our server receives payment messages.
   paymentSecret: string; // Signs what the provider tells our server.
   outsideSecret: string; // Proves that refunds and messages come from our worker.
+  log?: (line: string) => void;
+  longestPause?: number; // An event is received at once, but the answer to it takes up to this many milliseconds.
 }
 
 /** What a buyer can ask the provider for. Normally the payment works, and our server hears of it once and at once. */
@@ -24,7 +26,7 @@ type Event = { eventId: string } & Record<string, unknown>;
 
 const LONGEST_REQUEST = 4_096; // Bytes.
 
-export function buildOutside({ serverUrl, paymentSecret, outsideSecret }: OutsideOptions): http.Server {
+export function buildOutside({ serverUrl, paymentSecret, outsideSecret, log = (line) => console.log(line), longestPause = 0 }: OutsideOptions): http.Server {
   const payments: (Order & { paymentId: string; told: number })[] = [];
   const inbox = { '/refunds': new Map<string, Event>(), '/passenger-messages': new Map<string, Event>() };
   const repeats = { '/refunds': 0, '/passenger-messages': 0 };
@@ -44,9 +46,9 @@ export function buildOutside({ serverUrl, paymentSecret, outsideSecret }: Outsid
           payment.told += 1;
           return;
         }
-        console.log(`our server answered ${response.status} to payment ${paymentId}`);
+        log(`our server answered ${response.status} to payment ${paymentId}`);
       } catch (error) {
-        console.log(`our server did not answer to payment ${paymentId}: ${String(error)}`);
+        log(`our server did not answer to payment ${paymentId}: ${String(error)}`);
       }
       await sleep(pause, undefined, { ref: false });
     }
@@ -95,7 +97,9 @@ export function buildOutside({ serverUrl, paymentSecret, outsideSecret }: Outsid
     });
     request.on('end', () => {
       const [status, said] = answer(request.method ?? '', request.url ?? '', request.headers.signature, Buffer.concat(chunks));
-      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(said));
+      const send = () => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(said));
+      if (longestPause > 0 && 'eventId' in said) setTimeout(send, Math.random() * longestPause);
+      else send();
     });
   });
   return server;
