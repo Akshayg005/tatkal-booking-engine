@@ -43,3 +43,5 @@ metadata:
   when the twin was saved. Saves of 0.3 s with a few free berths cause many lost races; crowding alone rarely does.
 - `now()` stays at the start of a transaction. Test every deadline rule with a transaction that was opened before the deadline and used after it.
 - When another agent edits the working tree, audit a frozen copy of the commit, and load its src and migrations through one path setting.
+- Measure memory with the server in a process of its own (`fork`), and compare a new route with an old one: the problem may be older than the change.
+- The format `uuid` of ajv-formats also accepts `urn:uuid:` in front, which PostgreSQL refuses. Try it on every new id field.

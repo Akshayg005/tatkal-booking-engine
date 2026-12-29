@@ -31,6 +31,10 @@ the README and the new benchmark step in CI, without a new finding.
 Tenth audit: 2026-12-29, on commit `63796b2`, step 1 of Gate 3: holds with a price and a deadline. It added SEC-026, and a note at SEC-018. As `booking_app`,
 no step could be skipped, no ended booking came back, and no saved price or deadline could be changed. Old bookings kept all their data. `HOLD_SECONDS` and the new
 fields in the answers were checked without a finding. While migration 0004 is new and the old server still runs, its bookings and cancellations fail, and sell nothing.
+Eleventh audit: 2026-12-29, on commit `f1fc2b8`, step 2 of Gate 3: signed payment messages and refunds. It re-tested SEC-026, rated SEC-013 again, added SEC-027 and
+SEC-028, and notes at SEC-003, SEC-017 and SEC-020. Without the secret, no message was accepted or read as JSON: 401 for every missing, doubled, changed, old or future signature, 415
+for other kinds of content, and 413 above 1 MB. The secret, signatures and booking ids were not in the log. After 80 rounds in which a cancellation and a payment
+met, and every other test over HTTP, each payment that was stored had been used or marked for a refund, and none was used twice.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -95,6 +99,9 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Gate 2:** 2026-12-29, still open. A buyer who loses a race now looks again, so the shared connections are busier. With 8 buyers at once who booked and
   cancelled the same berths, one round used 17 to 40 ms of connection time, against 11 to 17 ms with the code of Gate 1 (more of them also got a
   berth). One request made at most 12 queries. A flood is not much cheaper than before: on a full train the two versions cost the same.
+- **Gate 3, step 2:** 2026-12-29, still open, with the same rating. Payments share the 10 database connections with everybody else. With 1,500 bookings waiting, all of 5
+  payment messages still got a 200. With 4,000 waiting, two of 5 got a 500 after 2 s. The provider must then try again, and if the deadline passes meanwhile, a buyer who
+  paid in time gets a refund instead of the berth. When Gate 4 settles overload, keep some connections for payments.
 
 ### SEC-004: container logs grow without limit
 
@@ -258,7 +265,7 @@ For fixed findings, the location and evidence describe the code as it was before
 
 ### SEC-013: a request still running 5 seconds into a shutdown loses its answer, but its work goes on
 
-- **Severity:** Low (also once deployed; to be rated again when there are payments)
+- **Severity:** Low (also once deployed, and with payments)
 - **Status:** open
 - **Location:** `src/app.ts` line 50
 - **Evidence:** In a throwaway app, a 6.5 s request was running when the app closed. Its client was cut off after 5.2 s with
@@ -293,6 +300,10 @@ For fixed findings, the location and evidence describe the code as it was before
   - Fixed: saving took 4 s, the client got a 500 after 2.6 s, and a repeat **during** the save now got the booking. With a save of 6.5 s, the first
     two copies got a 500 and the next two the booking. Hang-ups and a killed connection also ended with one berth per key.
   - Our 500 answer still does not say "repeat with the same key". The README does.
+- **Re-tested:** 2026-12-29, eleventh audit, with payments. The rating stays Low, also once deployed, because repeating a payment message is safe and the provider repeats by itself.
+  - Saving took 4 s: the provider got a 500, and a repeat during the save and one after it got a 200. There was one payment, one confirmation and one event.
+  - Ten senders hung up after 2 ms and repeated: ten bookings, each confirmed once.
+  - It stays open because the total time still has no limit below 5 s (Gate 4). A payment message can wait four times, for up to 2 s each, by calculation.
 
 ### SEC-014: an answer sent as text skips the check for undeclared fields
 
@@ -395,6 +406,8 @@ For fixed findings, the location and evidence describe the code as it was before
   leaves out the 62 random bits. The finding stays open for sign-in (Gate 6).
 - **Gate 2:** 2026-12-29, still open for sign-in. The key of a booking is now a second way to its id, see SEC-025. Keys are not in the log of the server or of
   PostgreSQL.
+- **Gate 3, step 2:** 2026-12-29, still open, with the same rating. Whoever has the id of a paid booking can now cancel a ticket that somebody paid for. The refund goes to
+  the payer, but the berth is lost.
 
 ### SEC-018: one client can take every berth, and fill the database
 
@@ -458,6 +471,8 @@ For fixed findings, the location and evidence describe the code as it was before
   from a fixed list, so it cannot reach the tables of `booking`. But `migrate()` sets the password of `booking_app` for the whole PostgreSQL server, so the
   benchmark and the tests put the public password back. Never run them against a server with real data. The new `.env` file is ignored by Git and is not
   in the image, so it is a good place for the passwords. `DB_PORT` can move the port, but Docker refused every value that would open it to other machines.
+- **Gate 3, step 2:** 2026-12-29, still open, with the same rating. The payment secret in `compose.yaml` is public as well. Whoever knows it confirms any hold without paying. Before
+  deploying it needs a new random value from outside the repository, like the passwords. The check for 16 characters accepts 16 spaces, and would also accept the public value.
 
 ### SEC-021: a passenger's name may contain invisible characters that change how it reads
 
@@ -569,7 +584,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-026: the database accepts any price and any deadline for a new hold, and a confirmation without a payment
 
 - **Severity:** Low (Medium once deployed with payments)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `migrations/0004-holds.sql` lines 38 to 43, 54 and 64
 - **Evidence:** The trigger only checks that a new hold has a price and a deadline, not what they are. Logged in as `booking_app`, these all worked:
   - A hold for 1 paisa instead of 45,000, and holds that end in the year 2999 or never (`infinity`).
@@ -584,6 +599,41 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Suggested fix:** Let the trigger look up the price in `fares`, refuse a deadline more than an hour away, and set the time of a cancellation itself. In step 2, let the
   database refuse a confirmation without a stored payment of the right amount, except for bookings from before Gate 3. Keep the payment's transaction short, and give `booking_app` an
   `idle_in_transaction_session_timeout`.
+- **Re-tested:** 2026-12-29, eleventh audit, on commit `f1fc2b8`, fixed. As `booking_app`:
+  - The database sets the price itself (45,000 and 120,000 for the two classes), and writing one is refused. So are deadlines in the past, more than an hour away, or `infinity`, and a
+    time of cancellation.
+  - A confirmation was refused without a payment, with 1 paisa, and with the payment of another booking. A used payment cannot be exchanged or removed.
+  - In a transaction from before the deadline, confirming and cancelling 1 s after it changed nothing.
+  - What is left, for somebody who already has SQL access: they can invent a payment (known). They can also write a refund for a payment that is in use: the booking stayed
+    `confirmed`, and cancelling it through the API then failed. The worker of step 3 should pay a refund only if no active booking uses the payment, and take the
+    booking and the amount from `payments`, not from the outbox row. `idle_in_transaction_session_timeout` is still not set.
+
+### SEC-027: a few hundred slow senders can fill the server's memory
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `src/app.ts` line 20, `src/routes/payments.ts` line 35
+- **Evidence:** No route sets a limit for the size of a body, so Fastify's 1 MB applies, although a payment message or a booking needs less than 1 KB. The server keeps an
+  unfinished body in memory for up to 10 s, and the signature can be checked only at the end. 250 connections that each sent all but the last bytes of 1 MB raised the
+  server's memory from 87 to 350 MB, on `/payments/messages` and on `/bookings` alike. The container may use 512 MB, so about 450 connections should be enough to
+  have it killed, by calculation. The booking route has had this since Gate 1. A flood of small, wrongly signed messages (880 a second) did no such harm, and never reached the database.
+- **Attack:** Someone opens a few hundred connections, sends almost a megabyte on each, and stops. The server runs out of memory and restarts in the middle of the rush, and
+  nobody needs a secret for that.
+- **Suggested fix:** Set `bodyLimit` for the whole app to a few kilobytes, such as 4 KB, and add a test that a larger body gets a 413. Limit the number of connections in Gate 4.
+- **Re-tested:** not yet
+
+### SEC-028: a payment can be lost because of how its booking id is written
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `src/routes/payments.ts` line 17
+- **Evidence:** The format `uuid` also accepts `urn:uuid:` in front of an id. The booking routes stop this with a maximum length, but the payment message has none. A correctly signed
+  message with `urn:uuid:<id>` got a 500, because PostgreSQL refused it (`22P02`). Nothing was stored: no payment, no confirmation, no refund. A repeat gets the same. A
+  signed message with any other unreadable booking id gets a 400, also without a trace of the payment. I6 promises a refund for every payment that is not used.
+- **Attack:** This needs a provider that passes on the booking id as the buyer typed it. The buyer's money is taken, and the provider repeats a message that can never succeed, so nobody
+  refunds it.
+- **Suggested fix:** Give `bookingId` a `maxLength` of 36, as in the booking routes. For a signed `payment.succeeded` that we cannot use, log an error with the payment's number,
+  so that somebody can pay it back, and tell the two cases apart in decision 0017.
 - **Re-tested:** not yet
 
 <!-- Format for each finding:
