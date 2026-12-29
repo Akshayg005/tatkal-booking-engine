@@ -35,6 +35,9 @@ Eleventh audit: 2026-12-29, on commit `f1fc2b8`, step 2 of Gate 3: signed paymen
 SEC-028, and notes at SEC-003, SEC-017 and SEC-020. Without the secret, no message was accepted or read as JSON: 401 for every missing, doubled, changed, old or future signature, 415
 for other kinds of content, and 413 above 1 MB. The secret, signatures and booking ids were not in the log. After 80 rounds in which a cancellation and a payment
 met, and every other test over HTTP, each payment that was stored had been used or marked for a refund, and none was used twice.
+Twelfth audit: 2026-12-29, on commit `81bf83a`, step 3 of Gate 3: the worker. It added SEC-029 to SEC-032, and notes at SEC-018 and SEC-026. Checked without a finding:
+the worker follows no redirect, gives up on silent answers and endless headers after 5 s, and does not read endless answers. Its log held no names, booking ids or database password in these tests. When its
+database connection was cut for 7 s, it went on by itself, and within 4 s of the return an overdue hold had ended and a refund had been sent.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -430,6 +433,9 @@ For fixed findings, the location and evidence describe the code as it was before
   - The worker will not solve it. With holds of 4 s, one client cancelled its holds shortly before the deadline and took them again, for 12 s. A rival
     who asked 361 times in that time got 36 berths, only in the short gaps. With holds of 5 minutes, 136 berths need only about one request a second, by calculation. A rate limit will not notice that, so the limit on active holds
     per user is the one that matters. It should count holds that are over but not yet ended.
+- **Gate 3, step 3:** 2026-12-29, still open, with the same ratings. With the worker running, a hold that is over no longer blocks its berth: 72 holds had all ended 0.4 s after the last
+  deadline. Taking a class again and again still works. With holds of 4 s, one client that renewed 72 holds for 9 s left a rival 18 berths in 296 tries, and 11 in 281 tries when it simply
+  asked again. The limit on active holds per user is still what is needed. The one-command start does not run the worker yet, so there the earlier note still applies.
 
 ### SEC-019: the database's own log holds a password and personal data
 
@@ -607,6 +613,8 @@ For fixed findings, the location and evidence describe the code as it was before
   - What is left, for somebody who already has SQL access: they can invent a payment (known). They can also write a refund for a payment that is in use: the booking stayed
     `confirmed`, and cancelling it through the API then failed. The worker of step 3 should pay a refund only if no active booking uses the payment, and take the
     booking and the amount from `payments`, not from the outbox row. `idle_in_transaction_session_timeout` is still not set.
+- **Gate 3, step 3:** 2026-12-29. The rest named above is mostly closed: the database refuses a refund for a payment that a booking is using, whatever booking the refund names. The other
+  way round still works for somebody with SQL access: a payment whose refund was already noted as paid could be used for a hold afterwards. See SEC-031.
 
 ### SEC-027: a few hundred slow senders can fill the server's memory
 
@@ -634,6 +642,63 @@ For fixed findings, the location and evidence describe the code as it was before
   refunds it.
 - **Suggested fix:** Give `bookingId` a `maxLength` of 36, as in the booking routes. For a signed `payment.succeeded` that we cannot use, log an error with the payment's number,
   so that somebody can pay it back, and tell the two cases apart in decision 0017.
+- **Re-tested:** not yet
+
+### SEC-029: refunds and messages do not prove that they come from us
+
+- **Severity:** Low (High once deployed)
+- **Status:** open
+- **Location:** `src/jobs.ts` lines 53 to 66, `src/config.ts` line 55
+- **Evidence:** The payment provider must sign what it sends to us, but what the worker sends is not signed. A test program received
+  `{"eventId":"...","paymentId":"p","amountPaise":5}` on `/refunds`, with no signature, key or password in the headers. The provider cannot tell this from a request by anybody else.
+  `OUTSIDE_URL` may also be plain `http` to any machine, and the passenger's name is in the messages. And any answer from 200 to 299 counts as "paid back": a web server's welcome page did.
+  Today no real money moves, and nothing receives these requests yet.
+- **Attack:** A passenger who can reach the provider asks for a refund of their own payment, gets the money back and keeps the ticket. Or a wrong address leads to a program that says 200 to
+  everything, and refunds are marked as done that nobody paid.
+- **Suggested fix:** Sign every request as the provider does, with the time and the exact bytes, but with a second secret, so that a message in one direction cannot be used in the other. Let the simulated
+  provider refuse the rest. Mark a refund as done only if the answer names its `eventId`. Refuse `http` unless the other program is on the same machine or in the same Compose network.
+- **Re-tested:** not yet
+
+### SEC-030: a password in OUTSIDE_URL is written to the log, and stops every job
+
+- **Severity:** Low
+- **Status:** open
+- **Location:** `src/config.ts` line 55, `src/jobs.ts` line 60
+- **Evidence:** The worker starts with `http://user:geheim-password@127.0.0.1:1/`, but `fetch` refuses such an address. So no job can be sent, and each try logs
+  `Request cannot be constructed from a URL that includes credentials: http://user:geheim-password@...`. A path without `/` at the end is dropped as well, without a word: `http://host/api` sends to
+  `/refunds`.
+- **Attack:** Somebody sets up the provider's address with a password in it, as many services give it. Everyone who may read the log then knows the password, and no refund is paid until somebody notices.
+- **Suggested fix:** Let `readWorkerConfig` refuse an address with a user, password, query or fragment, or a path that does not end in `/`, without repeating the value.
+- **Re-tested:** not yet
+
+### SEC-031: the server's database user can make refunds disappear, or stop all jobs
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `migrations/0006-worker.sql` line 9, `src/jobs.ts` lines 39 to 43
+- **Evidence:** The server and the worker log in as the same user, `booking_app`. It cannot change what a job is about, but these all worked:
+  - Marking a refund as done that was never sent, and making it open again.
+  - Delaying a refund for ever, with `next_try_at = 'infinity'`.
+  - Setting one job's `attempts` to 2,147,483,647 or to a large negative number. Taking jobs then failed with `integer out of range` or `underflow`, so this one row stopped **every** message
+    and refund.
+  - Writing a refund for an unused payment, marking it as done, and then using the payment to confirm a hold.
+- **Attack:** Someone who can run SQL as the server, through a mistake in our code or the public password (SEC-020), stops all refunds, and nothing in the tables looks wrong. The server is
+  the part that the internet can reach, and it never needs these rights.
+- **Suggested fix:** Give the worker a database user of its own, and only that one `UPDATE` on the outbox. The worker then needs no rights to insert payments or bookings. Add
+  `CHECK (attempts BETWEEN 0 AND 1000000)`, let a trigger refuse to reopen a finished job, and refuse a confirmation with a payment that has a refund.
+- **Re-tested:** not yet
+
+### SEC-032: a message program that hangs also holds up the refunds
+
+- **Severity:** Low
+- **Status:** open
+- **Location:** `src/jobs.ts` lines 4 and 74 to 91
+- **Evidence:** Messages and refunds share one queue. The worker takes 10 jobs and waits for all of them before it takes more. With 60 messages to a program that never
+  answered, and a refund program that was fine, the refund behind them went out after 30.5 s. Every 100 such messages add about 50 s, and each of them comes back at least every 5 minutes, so
+  from about 600 of them on the worker does nothing else, by calculation. Nothing is lost, only late. Filling the queue on purpose is weak while both programs answer: 1,200 payments of 1 paisa for one hold
+  made 1,200 refunds, and the confirmation behind them went out 6.6 s later.
+- **Attack:** The message service has a bad hour just after the rush, when hundreds of confirmations wait. Everybody who is owed money waits as well, although the payment provider works.
+- **Suggested fix:** Let messages and refunds each have their own loop, as ending holds has already. Limits on jobs for one booking can wait for Gate 4.
 - **Re-tested:** not yet
 
 <!-- Format for each finding:

@@ -45,3 +45,5 @@ metadata:
 - When another agent edits the working tree, audit a frozen copy of the commit, and load its src and migrations through one path setting.
 - Measure memory with the server in a process of its own (`fork`), and compare a new route with an old one: the problem may be older than the change.
 - The format `uuid` of ajv-formats also accepts `urn:uuid:` in front, which PostgreSQL refuses. Try it on every new id field.
+- To test a lost database without stopping a container, put a small TCP proxy on 127.0.0.1 between the program and PostgreSQL, and cut that.
+- On Windows, `child.kill('SIGTERM')` ends a Node program at once, so a clean stop of the worker can only be tested in a container.
