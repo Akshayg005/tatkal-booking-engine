@@ -44,6 +44,6 @@ export function sendPayment(
   const body = JSON.stringify({ type, ...payment });
   return app.inject({
     method: 'POST', url: '/payments/messages', payload: change.payload ?? body,
-    headers: { 'content-type': 'application/json', 'payment-signature': signMessage(secret, body, seconds), ...change.headers },
+    headers: { 'content-type': 'application/json', 'payment-signature': signMessage('payment', secret, body, seconds), ...change.headers },
   });
 }

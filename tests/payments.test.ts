@@ -330,7 +330,7 @@ test('a message that the provider did not sign is refused before it is read, and
   };
   const send = (change: Parameters<typeof sendPayment>[2]) => sendPayment(app, payment, change);
   const body = JSON.stringify({ type: 'payment.succeeded', ...payment });
-  const good = signMessage(PAYMENT_SECRET, body);
+  const good = signMessage('payment', PAYMENT_SECRET, body);
   const signedAs = (signature: unknown) => send({ headers: { 'payment-signature': signature } });
 
   refuse('another secret', await send({ secret: 'somebody-elses-secret' }));
@@ -338,7 +338,8 @@ test('a message that the provider did not sign is refused before it is read, and
   refuse('not even JSON', await send({ payload: '{' }));
   refuse('six minutes old', await send({ seconds: NOW() - 360 }));
   refuse('six minutes ahead', await send({ seconds: NOW() + 360 }));
-  refuse('a newer time than the signed one', await signedAs(signMessage(PAYMENT_SECRET, body, NOW() - 360).replace(/t=\d+/, `t=${NOW()}`)));
+  refuse('a job that our own worker signed, even with the same secret', await signedAs(signMessage('job', PAYMENT_SECRET, body)));
+  refuse('a newer time than the signed one', await signedAs(signMessage('payment', PAYMENT_SECRET, body, NOW() - 360).replace(/t=\d+/, `t=${NOW()}`)));
   refuse('the header twice', await signedAs([good, good]));
   for (const broken of ['', 'x', good.toUpperCase(), good.slice(0, -1), `${good}0`, ` , ${good}`, good.replace('v1=', 'v0=')]) {
     refuse(`"${broken}"`, await signedAs(broken));
@@ -353,7 +354,7 @@ test('a message that the provider did not sign is refused before it is read, and
 test('a signed message that makes no sense is a 400, and other kinds of content are refused', async (t) => {
   const { app } = await setUp(t);
   const sendSigned = (app_: FastifyInstance, payload: string, type = 'application/json') => app_.inject({
-    method: 'POST', url: '/payments/messages', payload, headers: { 'content-type': type, 'payment-signature': signMessage(PAYMENT_SECRET, payload) },
+    method: 'POST', url: '/payments/messages', payload, headers: { 'content-type': type, 'payment-signature': signMessage('payment', PAYMENT_SECRET, payload) },
   });
   const good = { type: 'payment.succeeded', paymentId: 'pay_1', bookingId: randomUUID(), amountPaise: 1 };
   for (const change of [

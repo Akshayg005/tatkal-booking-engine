@@ -33,7 +33,7 @@ async function openProvider(t: TestContext, answers: number[] = []) {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
     const body = Buffer.concat(chunks);
-    assert.ok(isSigned(PAYMENT_SECRET, body, request.headers['payment-signature']));
+    assert.ok(isSigned('payment', PAYMENT_SECRET, body, request.headers['payment-signature']));
     assert.equal(request.url, '/payments/messages');
     told.push(JSON.parse(body.toString()) as Record<string, unknown>);
     response.writeHead(answers.shift() ?? 200).end();
@@ -91,7 +91,7 @@ test('refunds and messages count only with the right signature, and only once, b
   const [first, second] = ['019b0000-0000-7000-8000-000000000001', '019b0000-0000-7000-8000-000000000002'];
   for (const path of ['refunds', 'passenger-messages']) {
     const send = (eventId: string, secret = OUTSIDE_SECRET, body = JSON.stringify({ eventId, amountPaise: 5 })) =>
-      post(`${url}/${path}`, body, { signature: signMessage(secret, body) });
+      post(`${url}/${path}`, body, { signature: signMessage('job', secret, body) });
     assert.equal((await post(`${url}/${path}`, { eventId: first })).status, 401);
     assert.equal((await send(first, PAYMENT_SECRET)).status, 401);
     assert.equal((await send(first, OUTSIDE_SECRET, '{}')).status, 400);

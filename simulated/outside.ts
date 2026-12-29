@@ -36,7 +36,7 @@ export function buildOutside({ serverUrl, paymentSecret, outsideSecret }: Outsid
     for (let pause = 100; server.listening; pause = Math.min(pause * 2, 5_000)) {
       try {
         const response = await fetch(new URL('/payments/messages', serverUrl), {
-          method: 'POST', headers: { 'content-type': 'application/json', 'payment-signature': signMessage(paymentSecret, body) }, body,
+          method: 'POST', headers: { 'content-type': 'application/json', 'payment-signature': signMessage('payment', paymentSecret, body) }, body,
           signal: AbortSignal.timeout(5_000),
         });
         await response.body?.cancel();
@@ -72,7 +72,7 @@ export function buildOutside({ serverUrl, paymentSecret, outsideSecret }: Outsid
     if (path === '/refunds' || path === '/passenger-messages') {
       // The ids are in the order of the events, whatever order they arrived in. So the last message about a booking is the one that counts.
       if (method === 'GET') return [200, { items: [...inbox[path].values()].sort((a, b) => (a.eventId < b.eventId ? -1 : 1)), repeats: repeats[path] }];
-      if (!isSigned(outsideSecret, body, signature)) return [401, { error: 'wrong_signature' }];
+      if (!isSigned('job', outsideSecret, body, signature)) return [401, { error: 'wrong_signature' }];
       const event = readJson(body);
       return typeof event?.eventId === 'string' ? [200, receive(path, event as Event)] : [400, { error: 'bad_request' }];
     }

@@ -118,8 +118,13 @@ test('an unknown booking is a 404, and an id that is not an id is a 400', async 
   }
 });
 
-/** Sends bookings while another sale of berth 1 is unfinished, and then ends that other sale. */
-async function bookBehindAnother(t: TestContext, end: 'COMMIT' | 'ROLLBACK', { berths = 1, holdFor = 0, buyers = 1 } = {}) {
+/**
+ * Sends bookings while another sale of berth 1 is unfinished, and then ends that other sale. The server's clock for how long a buyer has been trying
+ * stands still until then, and jumps ahead by "tryingFor" milliseconds, so a slow machine changes nothing.
+ */
+async function bookBehindAnother(t: TestContext, end: 'COMMIT' | 'ROLLBACK', { berths = 1, tryingFor = 0, buyers = 1 } = {}) {
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
   const { train, post } = await setUp(t, berths);
   return asOwner(async (other) => {
     const { rows } = await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
@@ -138,7 +143,7 @@ async function bookBehindAnother(t: TestContext, end: 'COMMIT' | 'ROLLBACK', { b
         waiting = found.rowCount ?? 0;
       }
     });
-    await sleep(holdFor);
+    clock = tryingFor;
     await other.query(end);
     return Promise.all(slower);
   });
@@ -163,12 +168,12 @@ test('buyers who lose the same berth all get another one, spread over the free b
 });
 
 test('a buyer who has lost for half a second still gets another berth', async (t) => {
-  const [response] = await bookBehindAnother(t, 'COMMIT', { berths: 2, holdFor: 500 });
+  const [response] = await bookBehindAnother(t, 'COMMIT', { berths: 2, tryingFor: 500 });
   assert.equal(response?.statusCode, 201, response?.body);
 });
 
 test('a buyer who has lost for more than a second is asked to try again', async (t) => {
-  const [response] = await bookBehindAnother(t, 'COMMIT', { berths: 2, holdFor: 1100 });
+  const [response] = await bookBehindAnother(t, 'COMMIT', { berths: 2, tryingFor: 1100 });
   assert.ok(response);
   assert.equal(response.statusCode, 409, response.body);
   assert.equal(response.json<{ error: string }>().error, 'just_sold');

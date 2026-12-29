@@ -52,10 +52,12 @@ test('the worker needs the http address of the outside world and a secret, and n
   const OUTSIDE_SECRET = 'at-least-16-characters';
   for (const [OUTSIDE_URL, url] of [
     ['http://outside:4000', 'http://outside:4000/'], ['https://pay.example/api', 'https://pay.example/api/'], ['http://outside/api/?', 'http://outside/api/'],
+    ['http://127.0.0.1:4000', 'http://127.0.0.1:4000/'], ['http://[::1]:4000', 'http://[::1]:4000/'], ['http://localhost', 'http://localhost/'],
   ]) assert.deepEqual(readWorkerConfig({ DATABASE_URL, OUTSIDE_URL, OUTSIDE_SECRET }), { databaseUrl: DATABASE_URL, outside: { url, secret: OUTSIDE_SECRET }, healthFile: undefined });
   assert.equal(readWorkerConfig({ DATABASE_URL, OUTSIDE_URL: 'http://outside', OUTSIDE_SECRET, HEALTH_FILE: '/tmp/x' }).healthFile, '/tmp/x');
   for (const OUTSIDE_URL of [
     undefined, '', 'outside:4000', 'file:///etc/passwd', 'not an address', 'http://user:hidden@outside', 'http://hidden@outside', 'http://outside/?key=hidden', 'http://outside/#hidden',
+    'http://pay.example', 'http://192.168.1.5:4000', 'http://[2001:db8::1]:4000', // Over a network, only https hides what is sent.
   ]) {
     assert.throws(() => readWorkerConfig({ DATABASE_URL, OUTSIDE_URL, OUTSIDE_SECRET }),
       ({ message }: Error) => message.includes('OUTSIDE_URL') && !message.includes('hidden'), OUTSIDE_URL);

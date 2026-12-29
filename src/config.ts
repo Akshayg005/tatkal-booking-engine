@@ -57,8 +57,10 @@ export interface WorkerConfig {
 /** The settings of the worker. */
 export function readWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
   const url = URL.parse(env.OUTSIDE_URL ?? '');
-  if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash) { // It could hold a password.
-    throw new Error('OUTSIDE_URL must be the http address of the programs that receive messages and refunds, without a password, "?" or "#".');
+  // Without https, everybody on the way can read who pays what. That is fine on this machine, or for a name without a dot, as Compose gives them.
+  const near = /^(localhost|127\.0\.0\.1|\[::1\]|[a-z0-9_-]+)$/.test(url?.hostname ?? '');
+  if (!url || !(url.protocol === 'https:' || (url.protocol === 'http:' && near)) || url.username || url.password || url.search || url.hash) { // It could hold a password.
+    throw new Error('OUTSIDE_URL must be the address of the programs that receive messages and refunds: https, or http on this machine, without a password, "?" or "#".');
   }
   const secret = env.OUTSIDE_SECRET ?? '';
   if (secret.length < 16) throw new Error('OUTSIDE_SECRET must have at least 16 characters, and must not be the PAYMENT_SECRET.');

@@ -138,10 +138,6 @@ export async function cancelBooking(pool: Pool, id: string): Promise<Booking | u
     WITH booking AS (
       UPDATE bookings SET status = 'cancelled'
       WHERE id = $1 AND status IN ('held', 'confirmed') RETURNING * -- The database skips a hold that is over (0016).
-    ), refund AS (
-      INSERT INTO outbox (kind, booking_id, payment_id) SELECT 'refund', id, payment_id FROM booking WHERE payment_id IS NOT NULL
-    ), message AS (
-      INSERT INTO outbox (kind, booking_id) SELECT 'booking_cancelled', id FROM booking WHERE payment_id IS NOT NULL -- They were told of the confirmation.
     ) ${DESCRIBE_BOOKING}`, [id]);
   return rows[0] ? withoutGaps(rows[0]) : findBooking(pool, id);
 }

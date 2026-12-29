@@ -2,15 +2,17 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
+import { createPool } from '../../src/db.ts';
+import { takeJob } from '../../src/jobs.ts';
 import { migrate } from '../../src/migrate.ts';
-import { PASSWORDS, withDatabase } from '../helpers.ts';
+import { PASSWORDS, appDatabase, withDatabase } from '../helpers.ts';
 
 /** Empty databases and a migrations folder with these files, all removed after the test. */
 async function setUp(t: TestContext, files: Record<string, string>, databases = 1) {
@@ -33,7 +35,7 @@ async function setUp(t: TestContext, files: Record<string, string>, databases = 
     await client.end();
     return rows.map((row) => row.name);
   };
-  return { admin, names, tables, run: (database = 0, lockTimeout?: number) => migrate(withDatabase(names[database] ?? ''), PASSWORDS, folder, lockTimeout) };
+  return { admin, names, folder, tables, run: (database = 0, lockTimeout?: number) => migrate(withDatabase(names[database] ?? ''), PASSWORDS, folder, lockTimeout) };
 }
 
 test('a file with its own COMMIT cannot leave the tables half changed', async (t) => {
@@ -129,6 +131,37 @@ test('a setup whose file fails names the file and says what PostgreSQL refused',
   assert.equal(code, 1);
   assert.match(output, /migration 0001-\S+\.sql failed/);
   assert.match(output, /42P07/); // The table already exists.
+});
+
+test('a service that is already in use can be brought up to date: its bookings, open jobs and finished jobs stay as they were', async (t) => {
+  const { names, folder, run } = await setUp(t, {});
+  const [url, all] = [withDatabase(names[0] ?? ''), path.join(import.meta.dirname, '../../migrations')];
+  for (const file of (await readdir(all)).filter((name) => name < '0008')) await copyFile(path.join(all, file), path.join(folder, file));
+  await run();
+  const owner = new Client({ connectionString: url });
+  await owner.connect();
+  await owner.query(`
+    INSERT INTO trains VALUES ('11111', 'Test'); INSERT INTO stops VALUES ('11111', 0, 'A'), ('11111', 1, 'B'); INSERT INTO runs (train_number, departs_on) VALUES ('11111', '2030-01-01');
+    INSERT INTO fares VALUES ('11111', 'SL', 100); INSERT INTO berths (train_number, class, coach, number) SELECT '11111', 'SL', 'S1', n FROM generate_series(1, 3) AS n;
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+      SELECT '11111', r.id, b.id, 0, 1, 'Asha', gen_random_uuid(), 'held', now() + interval '5 minutes' FROM runs r, berths b;
+    INSERT INTO payments (id, booking_id, amount_paise) SELECT 'pay' || row_number() OVER (ORDER BY berth_id), id, 100 FROM bookings ORDER BY berth_id LIMIT 2;
+    UPDATE bookings k SET status = 'confirmed', payment_id = p.id FROM payments p WHERE p.booking_id = k.id;
+    INSERT INTO outbox (kind, booking_id) SELECT 'booking_confirmed', id FROM bookings WHERE status = 'confirmed';
+    UPDATE outbox SET done_at = now(), attempts = 1 WHERE booking_id = (SELECT booking_id FROM payments WHERE id = 'pay1');
+    UPDATE bookings SET status = 'cancelled' WHERE payment_id = 'pay2';
+    INSERT INTO outbox (kind, booking_id, payment_id, attempts) SELECT 'refund', booking_id, id, 12 FROM payments WHERE id = 'pay2'`);
+  const everything = async () => (await owner.query<object>(`SELECT (SELECT json_agg(k ORDER BY id) FROM bookings k) AS bookings,
+    (SELECT json_agg(p ORDER BY id) FROM payments p) AS payments, (SELECT json_agg(o ORDER BY id) FROM outbox o) AS jobs`)).rows;
+  const before = await everything();
+
+  await migrate(url, PASSWORDS);
+  assert.deepEqual(await everything(), before);
+  await owner.end();
+  const worker = createPool(appDatabase(names[0] ?? '', 'booking_worker'));
+  const jobs = [await takeJob(worker, 'refund'), await takeJob(worker, 'message'), await takeJob(worker, 'refund'), await takeJob(worker, 'message')];
+  await worker.end();
+  assert.deepEqual(jobs.map((job) => job && [job.kind, job.paymentId, job.attempts]), [['refund', 'pay2', 13], ['booking_confirmed', null, 1], undefined, undefined]);
 });
 
 // PostgreSQL would count by itself as well, but up to a minute later. Until then it takes every train for a tiny one.

@@ -69,7 +69,7 @@ export async function sendJob(outside: Outside, job: Job, timeLimit = 5_000): Pr
     : ['passenger-messages', { eventId: id, kind, bookingId, passengerName }];
   const body = JSON.stringify(fields);
   const response = await fetch(new URL(path, outside.url), {
-    method: 'POST', headers: { 'content-type': 'application/json', signature: signMessage(outside.secret, body) }, body,
+    method: 'POST', headers: { 'content-type': 'application/json', signature: signMessage('job', outside.secret, body) }, body,
     redirect: 'error', signal: AbortSignal.timeout(timeLimit), // Also ends an answer that never stops.
   });
   const answer = await readShort(response); // Always, because otherwise the connection stays busy.

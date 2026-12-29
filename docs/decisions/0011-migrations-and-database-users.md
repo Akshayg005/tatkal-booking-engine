@@ -29,9 +29,11 @@ A file cannot contain `COMMIT`, which would end that transaction halfway: the ru
   rows it needs, and cannot change tables. This closes SEC-002.
   Its password is set in a step of its own before the tables, because users belong to the whole PostgreSQL server and not
   to one database. It may write `cancelled_at`, so a trigger makes sure that a cancelled booking stays cancelled.
-- **A third user since Gate 3.** The worker (0019) logs in as `booking_worker`, with a password of its own. It can end holds and work through the jobs,
-  and nothing else. In return `booking_app` can no longer change a job once it is written. Both may still set a hold to `expired`, because the right to
-  change the status is one right. That does no harm: the database only lets a hold expire when it is over.
+- **A third user since Gate 3.** The worker (0019) logs in as `booking_worker`, with a password of its own. It can read what it needs, let holds expire
+  once they are over, and work through the jobs. The right to change a status would cover every step, so a trigger refuses it all others.
+  In return `booking_app` can no longer change a job once it is written.
+- **What the database does by itself,** because either user could be taken over: cancelling a paid booking always writes its refund and a message, and a
+  payment is never both used and refunded. The second rule needs PostgreSQL's normal mode (`read committed`), so those two steps are refused in every other.
   One function, `lock_payment`, runs with the owner's rights, because locking a row needs more than reading it. It does nothing but lock.
 - **Separate test databases.** Tests use `booking_test` and `booking_test_races`, so they never touch what the running
   server shows.

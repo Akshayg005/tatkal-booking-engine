@@ -34,7 +34,7 @@ export function addPaymentRoutes(app: FastifyInstance, pool: Pool, secret: strin
     const readJson = area.getDefaultJsonParser('error', 'error');
     area.removeAllContentTypeParsers();
     area.addContentTypeParser('application/json', { parseAs: 'buffer' }, (request, body: Buffer, parsed) => {
-      if (!isSigned(secret, body, request.headers['payment-signature'])) return parsed(new WrongSignature());
+      if (!isSigned('payment', secret, body, request.headers['payment-signature'])) return parsed(new WrongSignature());
       signed.add(request);
       void readJson(request, body.toString('utf8'), parsed);
     });

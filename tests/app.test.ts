@@ -112,7 +112,7 @@ test('SEC-027: the real routes refuse a body of more than 4 KB, signed or not, a
   const booking = { train: '99999', date: '2030-01-01', class: 'SL', from: 'ABCDE', to: 'FGHIJ', passengerName: 'A' + '𝒜'.repeat(99) };
   const payment = { type: 'payment.succeeded', paymentId: 'x'.repeat(64), bookingId: randomUUID(), amountPaise: 2 ** 31 - 1 };
   const post = (url: string, payload: string) => app.inject({
-    method: 'POST', url, payload, headers: { ...withNewKey(), 'content-type': 'application/json', 'payment-signature': signMessage(PAYMENT_SECRET, payload) },
+    method: 'POST', url, payload, headers: { ...withNewKey(), 'content-type': 'application/json', 'payment-signature': signMessage('payment', PAYMENT_SECRET, payload) },
   });
   const largest = { '/bookings': escaped(booking), '/payments/messages': escaped({ ...payment, paymentId: randomUUID() + 'x'.repeat(28) }) };
   assert.ok(largest['/bookings'].length > 1_500);

@@ -68,7 +68,7 @@ async function openOutside(t: TestContext, answer: (received: Received, all: Rec
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk as Buffer);
     const body = Buffer.concat(chunks);
-    if (!isSigned(SECRET, body, request.headers.signature)) return void response.writeHead(401).end();
+    if (!isSigned('job', SECRET, body, request.headers.signature)) return void response.writeHead(401).end();
     const message = { path: request.url ?? '', ...JSON.parse(body.toString()) as { eventId: string } };
     received.push(message);
     const said = await answer(message, received);
@@ -247,6 +247,49 @@ test('I6: a payment is never both used and refunded, whatever somebody writes in
   assert.deepEqual(received.map(({ path }) => path), ['/passenger-messages']); // Of the first booking.
   assert.equal(lines.length, 1);
   assert.equal(await openJobs(pool), 1);
+});
+
+for (const mode of ['REPEATABLE READ', 'SERIALIZABLE']) {
+  test(`I6: a payment is never both used and refunded in a ${mode} transaction either, which would not see what the other step did`, async (t) => {
+    const { pool, hold } = await setUp(t);
+    const { id, farePaise = 0 } = await hold();
+    for (const [first, second] of [[refund, useFor], [useFor, refund]] as const) {
+      const paymentId = randomUUID();
+      await pool.query('INSERT INTO payments (id, booking_id, amount_paise) VALUES ($1, $2, $3)', [paymentId, id, farePaise]);
+      const old = await pool.connect();
+      try {
+        await old.query(`BEGIN ISOLATION LEVEL ${mode}`);
+        await old.query('SELECT FROM payments'); // From now on it sees this moment.
+        await first(pool, paymentId, id);
+        await assert.rejects(second(old, paymentId, id), /read committed/);
+      } finally {
+        await old.query('ROLLBACK');
+        old.release();
+      }
+    }
+  });
+}
+
+test('I6: a paid booking cannot be cancelled without its refund and a message, whoever does it, and there is only one of each', async (t) => {
+  const { pool, confirm } = await setUp(t);
+  const { id, paymentId } = await confirm();
+  for (let i = 0; i < 2; i += 1) await pool.query("UPDATE bookings SET status = 'cancelled' WHERE id = $1", [id]);
+  const { rows } = await pool.query('SELECT kind, booking_id AS "bookingId", payment_id AS "paymentId" FROM outbox ORDER BY kind');
+  assert.deepEqual(rows, [
+    { kind: 'booking_cancelled', bookingId: id, paymentId: null }, { kind: 'booking_confirmed', bookingId: id, paymentId: null }, { kind: 'refund', bookingId: id, paymentId },
+  ]);
+});
+
+test('the worker\'s database user can only let holds expire', async (t) => {
+  const { pool, worker, hold, confirm } = await setUp(t, 3);
+  const [paid, held, over] = [await confirm(), await hold(), await hold(0)];
+  const change = (id: string, status: string) => worker.query('UPDATE bookings SET status = $2 WHERE id = $1', [id, status]);
+  for (const { id } of [paid, held]) await assert.rejects(change(id, 'cancelled'), /only ends holds/);
+  await assert.rejects(change(held.id, 'confirmed'), /permission denied/); // It may not even lock a payment.
+  await change(over.id, 'cancelled'); // Too late for that, so it changes nothing.
+  assert.equal(await statusOf(pool, over.id), 'held');
+  await expireHolds(worker);
+  assert.deepEqual([await statusOf(pool, paid.id), await statusOf(pool, held.id), await statusOf(pool, over.id)], ['confirmed', 'held', 'expired']);
 });
 
 for (const [name, first, second, error] of [

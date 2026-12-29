@@ -53,8 +53,9 @@
 - **Gate 4, limits per user (SEC-018):** one client can take every berth on a train. Holds make this worse, because they cost nothing and can be
   renewed. It needs a limit on the active holds of each user, here or at sign-in (Gate 6).
 - **Gate 6, sign-in (SEC-017):** anyone who has a booking's id can read and cancel it, even after it was paid.
-- **Before deploying:** the simulated provider confirms any booking for whoever can reach port 4000, so it must not go along. The database passwords and the secrets are public in compose.yaml (SEC-020). What the worker sends is signed but not hidden, so a real
-  payment provider needs an https address. And nothing decides yet how long passengers' names
+- **Before deploying:** the simulated provider confirms any booking for whoever can reach port 4000, so it must not go along. The database
+  passwords and the secrets are public in compose.yaml (SEC-020). The setup step sends new passwords to PostgreSQL as they are.
+  For a hosted database it should send a SCRAM hash instead (SEC-019, Gate 6). And nothing decides yet how long passengers' names
   are kept (SEC-018).
 - **Numbers in requests:** nothing converts text from an address into a number, so ids and dates are text (0010). Give every number
   in a body a maximum, because JSON rounds huge ones.
