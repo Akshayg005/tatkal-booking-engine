@@ -3,10 +3,11 @@ import { test } from 'node:test';
 import { readConfig, readSetupConfig } from '../src/config.ts';
 
 const DATABASE_URL = 'postgres://user:secret-password@db/booking';
+const PAYMENT_SECRET = 'at-least-16-characters';
 
 test('config has safe defaults', () => {
-  assert.deepEqual(readConfig({ DATABASE_URL }), {
-    databaseUrl: DATABASE_URL, host: '127.0.0.1', port: 3000, logLevel: 'info', holdSeconds: 300,
+  assert.deepEqual(readConfig({ DATABASE_URL, PAYMENT_SECRET }), {
+    databaseUrl: DATABASE_URL, host: '127.0.0.1', port: 3000, logLevel: 'info', holdSeconds: 300, paymentSecret: PAYMENT_SECRET,
   });
 });
 
@@ -14,16 +15,23 @@ test('config refuses to start without a database address', () => {
   assert.throws(() => readConfig({}), /DATABASE_URL/);
 });
 
+test('config refuses a payment secret that is missing or short, and does not show it', () => {
+  for (const short of [undefined, '', 'fifteen-letters']) {
+    assert.throws(() => readConfig({ DATABASE_URL, PAYMENT_SECRET: short }),
+      (error: Error) => error.message.includes('PAYMENT_SECRET') && !error.message.includes('fifteen-letters'));
+  }
+});
+
 test('config refuses a port that is not a whole number from 1 to 65535', () => {
   for (const PORT of ['', 'abc', '0', '65536', '30.5', '3000x']) {
-    assert.throws(() => readConfig({ DATABASE_URL, PORT }), /PORT/, `PORT "${PORT}"`);
+    assert.throws(() => readConfig({ DATABASE_URL, PAYMENT_SECRET, PORT }), /PORT/, `PORT "${PORT}"`);
   }
 });
 
 test('config refuses a time to pay that is not from a second to an hour', () => {
-  assert.equal(readConfig({ DATABASE_URL, HOLD_SECONDS: '60' }).holdSeconds, 60);
+  assert.equal(readConfig({ DATABASE_URL, PAYMENT_SECRET, HOLD_SECONDS: '60' }).holdSeconds, 60);
   for (const HOLD_SECONDS of ['', '0', '-5', '1.5', '3601', '5 minutes']) {
-    assert.throws(() => readConfig({ DATABASE_URL, HOLD_SECONDS }), /HOLD_SECONDS/, `HOLD_SECONDS "${HOLD_SECONDS}"`);
+    assert.throws(() => readConfig({ DATABASE_URL, PAYMENT_SECRET, HOLD_SECONDS }), /HOLD_SECONDS/, `HOLD_SECONDS "${HOLD_SECONDS}"`);
   }
 });
 

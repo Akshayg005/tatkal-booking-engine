@@ -124,8 +124,8 @@ async function bookBehindAnother(t: TestContext, end: 'COMMIT' | 'ROLLBACK', { b
   return asOwner(async (other) => {
     const { rows } = await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await other.query('BEGIN');
-    await other.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
-      SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number)
+    await other.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+      SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes' FROM runs r JOIN berths b USING (train_number)
       WHERE train_number = $1 AND b.number = 1`, [train]);
 
     // Our server cannot see the unfinished sale, so it picks the same berth, and PostgreSQL makes it wait.

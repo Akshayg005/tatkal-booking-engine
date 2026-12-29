@@ -3,10 +3,13 @@ import type { TestContext } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import { createPool } from '../src/db.ts';
+import { signMessage } from '../src/payment-signature.ts';
+import type { Payment } from '../src/payments.ts';
 import { DATABASE_SERVER } from './database-server.ts';
 
 // The passwords in compose.yaml. Tests share the PostgreSQL server with the running app, but not its database.
 export const APP_PASSWORD = 'local-only-app';
+export const PAYMENT_SECRET = 'only-for-the-tests';
 export const DATABASE_URL = appDatabase('booking_test');
 export const OWNER_DATABASE_URL = withDatabase('booking_test');
 
@@ -28,7 +31,19 @@ export const withNewKey = () => ({ 'idempotency-key': randomUUID() });
 
 /** Builds the real app for one test, and closes it (and its pool) when the test ends. */
 export function appForTest(t: TestContext, databaseUrl = DATABASE_URL): FastifyInstance {
-  const app = buildApp({ pool: createPool(databaseUrl), logger: false });
+  const app = buildApp({ pool: createPool(databaseUrl), logger: false, paymentSecret: PAYMENT_SECRET });
   t.after(() => app.close());
   return app;
+}
+
+/** What the payment provider sends. The change can make it a forged or a broken message. */
+export function sendPayment(
+  app: FastifyInstance, payment: Payment, change: { type?: string; secret?: string; seconds?: number; headers?: object; payload?: string } = {},
+) {
+  const { type = 'payment.succeeded', secret = PAYMENT_SECRET, seconds } = change;
+  const body = JSON.stringify({ type, ...payment });
+  return app.inject({
+    method: 'POST', url: '/payments/messages', payload: change.payload ?? body,
+    headers: { 'content-type': 'application/json', 'payment-signature': signMessage(secret, body, seconds), ...change.headers },
+  });
 }

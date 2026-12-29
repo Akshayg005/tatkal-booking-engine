@@ -4,8 +4,9 @@ A backend for the Tatkal rush, when far more people than berths arrive at the sa
 Built with Node.js, TypeScript and PostgreSQL.
 
 **Status: Gate 3 of 7, being built.** Buyers can hold a berth for part of a journey at the same moment, repeat a request safely, read the
-booking and cancel it. Paying for a hold, and freeing a berth that nobody paid for, are the next steps.
-The waitlist and sign-in come later. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
+booking and cancel it. A payment confirms the hold. The payment provider is
+simulated, and no real money moves. **Do not deploy it yet:** the program that frees unpaid berths, pays refunds back and tells passengers is
+the next step. The waitlist and sign-in come later. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
 simulated, on one laptop that also runs the server and the database.
 
 ## Start it
@@ -41,13 +42,15 @@ curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
 ```
 
 The answer holds the coach, the berth, the price in paise and an `id`. On a fresh start, the berth is S1-1. Its status is `held`: the
-berth is Asha's until `holdExpiresAt`, five minutes later. Nothing can confirm a hold yet, and until the next steps are built its berth
-stays blocked after the deadline. Cancel it before then to free the berth.
+berth is Asha's until `holdExpiresAt`, five minutes later. Only a signed message from the payment provider confirms it. That simulated
+provider and the program that ends unpaid holds are still being built, so for now an unpaid berth stays blocked after its deadline, unless
+you cancel before then.
 
 The `idempotency-key` is a random UUID that the client makes for each booking it wants, and keeps secret. The keys on this page are
-only examples. Send exactly the same request again: you get the same booking, not a second one. To try again, for
-whatever reason, repeat it with the same key: after an error of ours (5xx), or no answer at all, the berth may have been sold, and
+only examples. Send exactly the same request again: you get the same booking, not a second one. If you don't know whether
+it worked, repeat it with the same key: after an error of ours (5xx), or no answer at all, the berth may have been sold, and
 even after "sold out" or "just sold", an earlier copy of the request may still be on its way.
+Once the booking has ended (`expired` or `cancelled`), its key keeps giving that ended booking, so a new attempt needs a new key.
 
 Now book the rest of the journey, from PRYJ to DDU, for someone else:
 

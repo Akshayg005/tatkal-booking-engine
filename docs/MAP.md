@@ -8,15 +8,16 @@ The table under the diagram links each box to its code. Updated at the start of 
 **Gate 2** adds many buyers at the same moment: a buyer who loses a race gets another berth, a request that is sent twice books
 once, and a benchmark compares five ways to handle the race.
 
-**Gate 3, being built,** turns a booking into a hold that must be paid in time. So far there are holds with a price and a deadline.
-Still to come: payments that confirm them, a worker that ends them, and the waitlist. Until then a hold keeps its berth until it is
-cancelled.
+**Gate 3, being built,** turns a booking into a hold that must be paid in time. So far there are holds with a price and a deadline, and
+payments that confirm them. Still to come: the worker that ends overdue holds, pays refunds back and tells passengers, and the
+waitlist. **Do not deploy it without the worker:** until then an unpaid berth stays blocked after its deadline, and refunds are only written down.
 
 ## Components
 
 ```mermaid
 flowchart LR
-  client[Client or CI] -->|book, read, cancel,<br/>health| server[HTTP server<br/>Fastify, TypeScript]
+  client[Client or CI] -->|hold, read, cancel,<br/>health| server[HTTP server<br/>Fastify, TypeScript]
+  provider[Payment provider<br/>simulated, still to come] -->|signed messages| server
   server -->|raw SQL through pg,<br/>as a user with few rights| db[(PostgreSQL 18<br/>in Docker)]
   setup[Setup step<br/>before every server start] -->|tables and a demo train,<br/>as the owner| db
 ```
@@ -28,9 +29,11 @@ flowchart LR
 | Error answers | [errors.ts](../src/errors.ts) |
 | What the log may contain | [logging.ts](../src/logging.ts) |
 | Booking rules and their SQL | [bookings.ts](../src/bookings.ts); the addresses are in [routes/bookings.ts](../src/routes/bookings.ts) |
+| Payments | [payments.ts](../src/payments.ts) uses or refunds each one; [payment-signature.ts](../src/payment-signature.ts) checks who sent it; the address is in [routes/payments.ts](../src/routes/payments.ts) |
 | Tables, and the rule that no berth is sold twice | [0001-trains-and-bookings.sql](../migrations/0001-trains-and-bookings.sql) |
 | The rule that one request makes at most one booking | [0003-one-booking-per-key.sql](../migrations/0003-one-booking-per-key.sql) |
-| Prices, and the rule that a hold ends exactly once | [0004-holds.sql](../migrations/0004-holds.sql) |
+| Prices and holds | [0004-holds.sql](../migrations/0004-holds.sql) |
+| The rule that a hold ends exactly once, payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql) |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
 | Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql) |
 | Connections to the database | [db.ts](../src/db.ts) |
@@ -46,6 +49,8 @@ erDiagram
   trains ||--o{ runs : "one per day"
   trains ||--|{ berths : has
   fares ||--o{ berths : "set the price of"
+  bookings |o--o{ payments : "is paid by one of"
+  payments ||--o| outbox : "may need a refund"
   runs ||--o{ bookings : "is booked by"
   berths ||--o{ bookings : "is sold in"
 ```
@@ -60,7 +65,7 @@ The price is the fare of the train and class, times the number of parts between 
 ```mermaid
 stateDiagram-v2
   [*] --> held : a berth is free
-  held --> confirmed : before the deadline
+  held --> confirmed : paid before the deadline
   held --> expired : after the deadline
   held --> cancelled : before the deadline
   confirmed --> cancelled
@@ -107,6 +112,32 @@ sequenceDiagram
 
 From the deadline on, every answer calls the hold `expired`, although its berth is free only once the hold has been ended. Cancelling
 frees the berth at once. Cancelling again, or too late, changes nothing.
+
+### Pay for a hold
+
+Code: [routes/payments.ts](../src/routes/payments.ts) and [payments.ts](../src/payments.ts). Tests: [payments.test.ts](../tests/payments.test.ts).
+
+```mermaid
+sequenceDiagram
+  participant P as Payment provider
+  participant S as Server
+  participant D as PostgreSQL
+  P->>S: POST /payments/messages (payment-signature; type, payment, booking, amount)
+  Note over S: signature missing, wrong or over 5 minutes old: 401, before the message is read
+  Note over S: "payment failed" changes nothing: 200
+  S->>D: store the payment, and use it or write down a refund (one statement)
+  alt this payment is already stored
+    D-->>S: nothing new
+  else held, before the deadline, and the right amount
+    D-->>S: confirmed, and an event for the passenger
+  else too late, cancelled, already paid, a wrong amount or an unknown booking
+    D-->>S: a refund to be paid back
+  end
+  S-->>P: 200 received
+```
+
+The provider repeats a message until it gets 200. All three writes are in one statement, so a crash leaves either all of them or
+none, and a repeat finds out which. Cancelling a paid booking writes down its refund in the same way.
 
 ### Health check
 

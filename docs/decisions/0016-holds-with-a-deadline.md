@@ -31,8 +31,12 @@ The deadline is stored, and a hold lasts five minutes. Nothing has been measured
   bookings alike. The id and the key (0015) stay the same.
 - **The database's clock decides.** Confirming needs "held, and before the deadline". Expiring needs "held, and after the deadline".
   Both change the same row, so PostgreSQL lets only one of them through. Whether the worker is late makes no difference.
+- **What counts is the moment in which the payment gets its turn at the booking,** not the moment in which it was sent. A payment may have to wait
+  while somebody else changes the same booking, for 2 seconds at most. If the deadline passes meanwhile, the payment is late and is
+  refunded (I6). The database looks at the real clock after all waiting is over, so a transaction left open cannot stretch a hold.
+- **After the deadline a hold can only expire.** It cannot be cancelled any more either, because the buyer has already seen `expired`.
 - **A trigger allows only these steps,** whichever program asks: `waiting` to `held` or `cancelled`, `held` to `confirmed`,
-  `expired` or `cancelled`, and `confirmed` to `cancelled`.
+  `expired` or `cancelled`, and `confirmed` to `cancelled`. The database also works out the price, and refuses a hold of more than an hour.
 - **The worker looks once a second.** Until then the berth stays blocked, but the buyer already sees `expired`.
 
 `POST /bookings` stays, but now it makes a hold: 201 with the status `held`, the price and the deadline. Only a payment confirms it

@@ -5,12 +5,19 @@ const INTERNAL_ERROR = JSON.stringify({
   error: 'internal_error', message: 'Something went wrong on our side. If you send the request again, keep its idempotency-key.',
 });
 
+/** The request does not come from the payment provider. It may be told nothing more. */
+export class WrongSignature extends Error {}
+
 /** Makes every error answer look the same, and keeps the details of our own failures in the log. */
 export function addErrorHandling(app: FastifyInstance): void {
   app.setErrorHandler((error, request, reply) => {
     if (isBadRequest(error)) {
       request.log.info({ code: error.code, reason: error.message }, 'request rejected');
       return reply.code(error.statusCode ?? 400).send({ error: 'bad_request', message: error.message });
+    }
+    if (error instanceof WrongSignature) {
+      request.log.warn('payment message with a wrong signature');
+      return reply.code(401).send({ error: 'wrong_signature', message: 'The signature is missing, wrong or too old.' });
     }
     // The connection broke while we were reading the request, so there is nobody left to answer.
     if (error instanceof Error && error === request.raw.errored) {

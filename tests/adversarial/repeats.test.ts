@@ -8,13 +8,13 @@ import type { Client, Pool } from 'pg';
 import { buildApp } from '../../src/app.ts';
 import type { Booking } from '../../src/bookings.ts';
 import { createPool } from '../../src/db.ts';
-import { DATABASE_URL } from '../helpers.ts';
+import { DATABASE_URL, PAYMENT_SECRET } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 import { openWire } from './support.ts';
 
 /** A train from A to D, a way to send a booking with a key of our choice, and a look at what was really saved. */
 async function setUp(t: TestContext, berths: number, pool: Pool = createPool(DATABASE_URL)) {
-  const app = buildApp({ pool, logger: false });
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: false });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B', 'C', 'D'], berths });
   const send = async (key: string, change: object = {}) => {
@@ -35,8 +35,8 @@ async function setUp(t: TestContext, berths: number, pool: Pool = createPool(DAT
 async function beginSale(stranger: Client, train: string): Promise<void> {
   await stranger.query('BEGIN');
   const { rowCount } = await stranger.query(`
-    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
-    SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number)
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+    SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes' FROM runs r JOIN berths b USING (train_number)
     WHERE train_number = $1 AND NOT EXISTS (SELECT FROM bookings k WHERE k.berth_id = b.id AND k.cancelled_at IS NULL)
     ORDER BY b.number LIMIT 1`, [train]);
   assert.equal(rowCount, 1);

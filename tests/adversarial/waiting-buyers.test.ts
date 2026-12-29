@@ -18,8 +18,8 @@ async function setUp(t: TestContext) {
   });
   const cancel = (id: string) => app.inject({ method: 'POST', url: `/bookings/${id}/cancel` });
   const sellAll = (rival: Client) => rival.query(`
-    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
-    SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+    SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes' FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
   const saved = async () => (await asOwner((owner) => owner.query<{ id: string; name: string; from: number; to: number }>(`
     SELECT id, passenger_name AS name, from_stop AS "from", to_stop AS "to"
     FROM bookings WHERE train_number = $1 AND cancelled_at IS NULL`, [train]))).rows;

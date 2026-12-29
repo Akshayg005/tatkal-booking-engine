@@ -1,5 +1,5 @@
-// A hold ends exactly once (I2). Until a payment can confirm it, these tests take the steps as the server's own database
-// user, because the rule must hold for every program that uses that name.
+// A hold ends exactly once (I2). These tests take the steps as the server's own database user, without our code, because the rule
+// must hold for every program that uses that name. payments.test.ts does the same through our code.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
@@ -12,7 +12,7 @@ import { buildApp } from '../src/app.ts';
 import { book, cancelBooking, findBooking, type Booking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
 import { migrate } from '../src/migrate.ts';
-import { APP_PASSWORD, DATABASE_URL, withDatabase, withNewKey } from './helpers.ts';
+import { APP_PASSWORD, DATABASE_URL, PAYMENT_SECRET, withDatabase, withNewKey } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 const LONG = 300;
@@ -32,41 +32,46 @@ async function setUp(t: TestContext) {
   return { pool, train, wanted, hold };
 }
 
-/** Asks for a step without looking at the state first, as careless code would. */
-const step = (pool: Pick<Pool, 'query'>, id: string, to: string) => pool.query(
-  "UPDATE bookings SET status = $2, cancelled_at = CASE WHEN $2 = 'cancelled' THEN now() END WHERE id = $1", [id, to]);
+/** Asks for a step without looking at the state first, as careless code would. Only "confirmed" comes with a payment, if there is none yet. */
+const step = (pool: Pick<Pool, 'query'>, id: string, to: string) => pool.query(`
+  WITH paid AS (INSERT INTO payments (id, booking_id, amount_paise) SELECT gen_random_uuid()::text, id, fare_paise FROM bookings WHERE id = $1 AND $2 = 'confirmed' RETURNING id)
+  UPDATE bookings SET status = $2, payment_id = coalesce(payment_id, (SELECT id FROM paid))
+  WHERE id = $1`, [id, to]);
 
 const STATES = ['held', 'confirmed', 'expired', 'cancelled'];
 for (const [start, before, holdSeconds, allowed] of [
   ['a hold before its deadline', [], LONG, ['held', 'confirmed', 'cancelled']],
   ['a hold after its deadline', [], OVER, ['held', 'expired']],
   ['a confirmed booking', ['confirmed'], LONG, ['confirmed', 'cancelled']],
-  ['a cancelled hold', ['cancelled'], LONG, []],
-  ['a cancelled booking', ['confirmed', 'cancelled'], LONG, []],
+  ['a cancelled hold', ['cancelled'], LONG, ['cancelled']],
+  ['a cancelled booking', ['confirmed', 'cancelled'], LONG, ['cancelled']],
   ['an expired hold', ['expired'], OVER, ['expired']],
 ] as const) {
-  test(`I2: ${start} can only become: ${allowed.join(', ') || 'nothing else'}`, async (t) => {
+  test(`I2: ${start} can only become: ${allowed.join(', ')}`, async (t) => {
     const { pool, hold } = await setUp(t);
     for (const to of STATES) {
       const { id } = await hold(holdSeconds);
       for (const each of before) await step(pool, id, each);
-      if ((allowed as readonly string[]).includes(to)) await step(pool, id, to);
-      else await assert.rejects(step(pool, id, to), /cannot go from|hold is over|not over yet|cannot be changed/, to);
+      const { rows: [old] } = await pool.query<{ status: string }>('SELECT status FROM bookings WHERE id = $1', [id]);
+      const refused = await step(pool, id, to).then(({ rowCount }) => rowCount === 0, (error: Error) => /cannot go from|not over yet/.test(error.message));
+      assert.equal(refused, !(allowed as readonly string[]).includes(to), to);
+      const { rows: [now] } = await pool.query<{ status: string }>('SELECT status FROM bookings WHERE id = $1', [id]);
+      assert.equal(now?.status, refused ? old?.status : to);
       await asOwner((owner) => owner.query('DELETE FROM bookings WHERE id = $1', [id])); // Makes room for the next one.
     }
   });
 }
 
-test('I2: nobody can start with a booking that was never held, or move a deadline', async (t) => {
+test('I2: a new booking can only be a hold that ends within an hour, and its deadline never moves', async (t) => {
   const { pool, train, hold } = await setUp(t);
-  const insert = (status: string, deadline: string, fare: string) => pool.query(`
-    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
-    SELECT $1, r.id, b.id, 0, 3, 'Asha', gen_random_uuid(), '${status}', ${deadline}, ${fare}
+  const insert = (status: string, deadline: string) => pool.query(`
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+    SELECT $1, r.id, b.id, 0, 3, 'Asha', gen_random_uuid(), '${status}', ${deadline}
     FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
-  for (const [status, deadline, fare] of [
-    ['confirmed', "now() + interval '1 minute'", '1'], ['expired', 'now()', '1'], ['cancelled', 'now()', '1'],
-    ['held', 'NULL', '1'], ['held', 'now()', 'NULL'],
-  ] as const) await assert.rejects(insert(status, deadline, fare), /a new booking is a hold/, `${status} ${deadline} ${fare}`);
+  for (const [status, deadline] of [
+    ['confirmed', "now() + interval '1 minute'"], ['expired', 'now()'], ['cancelled', 'now()'], ['held', 'NULL'],
+    ['held', "'infinity'"], ['held', "'-infinity'"], ['held', "now() - interval '1 second'"], ['held', "now() + interval '61 minutes'"],
+  ] as const) await assert.rejects(insert(status, deadline), /a new booking is a hold/, `${status} ${deadline}`);
 
   const { id } = await hold(LONG);
   const later = "UPDATE bookings SET hold_expires_at = hold_expires_at + interval '1 hour' WHERE id = $1";
@@ -94,39 +99,52 @@ async function untilBlocked(pool: Pool, pid: number | undefined): Promise<void> 
   }
 }
 
-for (const [first, second] of [['confirmed', 'expired'], ['expired', 'confirmed']] as const) {
-  for (const end of ['COMMIT', 'ROLLBACK'] as const) {
-    test(`I2: "${second}" waits for "${first}", and after its ${end} exactly one of them has happened`, async (t) => {
-      const { pool, hold } = await setUp(t);
-      let id = '';
-      const outcome = await withTwoConnections(pool, async (paying, expiring) => {
-        const [leader, follower] = first === 'confirmed' ? [paying, expiring] : [expiring, paying];
-        const { rows: [{ pid } = {}] } = await follower.query<{ pid?: number }>('SELECT pg_backend_pid() AS pid');
-        ({ id } = await hold(1));
-        // now() stays at the start of a transaction, so this payment is in time even if it has to wait beyond the deadline.
-        await paying.query('BEGIN');
-        await sleep(1050);
-        await expiring.query('BEGIN');
+for (const [first, second, end, outcome, status] of [
+  ['confirmed', 'expired', 'COMMIT', /cannot go from confirmed to expired/, 'confirmed'],
+  ['confirmed', 'expired', 'ROLLBACK', /^1 changed$/, 'expired'],
+  ['expired', 'confirmed', 'COMMIT', /cannot go from expired to confirmed/, 'expired'],
+  ['expired', 'confirmed', 'ROLLBACK', /^0 changed$/, 'held'], // Too late to confirm by now. The next try to expire it succeeds.
+] as const) {
+  test(`I2: "${second}" waits for "${first}" (${end}), and then the hold is ${status}`, async (t) => {
+    const { pool, hold } = await setUp(t);
+    const { id, answer } = await withTwoConnections(pool, async (paying, expiring) => {
+      const [leader, follower] = first === 'confirmed' ? [paying, expiring] : [expiring, paying];
+      const { rows: [{ pid } = {}] } = await follower.query<{ pid?: number }>('SELECT pg_backend_pid() AS pid');
+      const booking = await hold(1);
+      await paying.query('BEGIN'); // In time, whatever happens later.
+      if (first === 'confirmed') await step(paying, booking.id, 'confirmed');
+      await sleep(1050);
+      await expiring.query('BEGIN');
+      if (first === 'expired') await step(expiring, booking.id, 'expired');
 
-        await step(leader, id, first);
-        const waiting = step(follower, id, second).then(() => 'done', (error: Error) => error.message);
-        await untilBlocked(pool, pid); // Without this, the two might never have met.
-        await leader.query(end);
-        const answer = await waiting;
-        await follower.query('COMMIT');
-        return answer;
-      });
-
-      assert.match(outcome, end === 'COMMIT' ? /cannot go from/ : /^done$/);
-      const { rows: [saved] } = await pool.query<{ status: string }>('SELECT status FROM bookings WHERE id = $1', [id]);
-      assert.equal(saved?.status, end === 'COMMIT' ? first : second);
+      const waiting = step(follower, booking.id, second).then(({ rowCount }) => `${rowCount} changed`, (error: Error) => error.message);
+      await untilBlocked(pool, pid); // Without this, the two might never have met.
+      await leader.query(end);
+      const answered = await waiting;
+      await follower.query('COMMIT');
+      return { id: booking.id, answer: answered };
     });
-  }
+    assert.match(answer, outcome);
+    const { rows } = await pool.query<{ status: string }>('SELECT status FROM bookings WHERE id = $1', [id]);
+    assert.deepEqual(rows, [{ status }]);
+  });
 }
+
+test('I2, I6: a transaction that began in time cannot confirm or cancel a hold after its deadline', async (t) => {
+  const { pool, hold } = await setUp(t);
+  await withTwoConnections(pool, async (client) => {
+    const { id } = await hold(0.5);
+    await client.query('BEGIN');
+    await sleep(550);
+    for (const late of ['confirmed', 'cancelled']) assert.equal((await step(client, id, late)).rowCount, 0, late);
+    await client.query('COMMIT');
+    assert.equal((await findBooking(pool, id))?.status, 'expired');
+  });
+});
 
 test('a buyer has the time from the settings to pay, and sees the price of the whole journey', async (t) => {
   const { train, wanted } = await setUp(t);
-  const app = buildApp({ pool: createPool(DATABASE_URL), logger: false, holdSeconds: 77 });
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool: createPool(DATABASE_URL), logger: false, holdSeconds: 77 });
   t.after(() => app.close());
   const response = await app.inject({ method: 'POST', url: '/bookings', headers: withNewKey(), payload: { ...wanted, to: 'C' } });
   assert.equal(response.statusCode, 201, response.body);
@@ -140,7 +158,7 @@ test('a buyer has the time from the settings to pay, and sees the price of the w
 
 test('after the deadline the buyer sees "expired", whatever they ask, but the berth is free only once the hold is ended', async (t) => {
   const { pool, wanted } = await setUp(t);
-  const app = buildApp({ pool: createPool(DATABASE_URL), logger: false, holdSeconds: OVER });
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool: createPool(DATABASE_URL), logger: false, holdSeconds: OVER });
   t.after(() => app.close());
   const headers = withNewKey();
   const ask = () => app.inject({ method: 'POST', url: '/bookings', headers, payload: wanted });
@@ -162,6 +180,21 @@ test('cancelling a hold frees its berth', async (t) => {
   const { id } = await hold(LONG);
   assert.equal((await cancelBooking(pool, id))?.status, 'cancelled');
   assert.equal((await hold(LONG)).berth, 1);
+});
+
+test('the database works out the price and the time of a cancellation itself', async (t) => {
+  const { pool, train, hold } = await setUp(t);
+  // Even the owner cannot ask for another price. The server's user may not write either of the two at all: see migrate.test.ts.
+  const { rows: [cheap] } = await asOwner((owner) => owner.query<{ id: string; fare: number }>(`
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
+    SELECT $1, r.id, b.id, 0, 3, 'Asha', gen_random_uuid(), 'held', now(), 1
+    FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1 RETURNING id, fare_paise AS fare`, [train]));
+  assert.equal(cheap?.fare, 3 * 15_000);
+  await step(pool, cheap.id, 'expired');
+  const { id } = await hold(LONG);
+  const { rows } = await asOwner((owner) => owner.query<{ now: boolean }>(
+    "UPDATE bookings SET status = 'cancelled', cancelled_at = '1970-01-01' WHERE id = $1 RETURNING cancelled_at = now() AS now", [id]));
+  assert.deepEqual(rows, [{ now: true }]);
 });
 
 test('a berth without a price cannot exist, so nothing is ever sold for free', async (t) => {

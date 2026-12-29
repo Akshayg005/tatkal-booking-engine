@@ -27,7 +27,8 @@ The first one.
   wrong signature, or one older than five minutes, gets 401, before the message is even read as JSON.
 - **One transaction** stores the payment and confirms the hold. A second copy finds the payment there, changes nothing, and gets
   200. Any other answer than 200 makes the provider send the message again later.
-- **A payment belongs to one booking at most.** The booking stores the payment's id, and a unique rule in the database guards it.
+- **A payment belongs to one booking at most.** The booking stores the payment's id, and the database accepts only a
+  payment that was made for this very booking.
 - **"Payment failed" changes nothing.** The hold runs on, and the buyer may try again. So it does not matter in which order messages
   arrive.
 

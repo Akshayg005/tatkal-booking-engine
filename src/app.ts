@@ -7,14 +7,16 @@ import { logSerializers } from './logging.ts';
 import { declareErrorAnswer, hideUndeclaredHeaders, refuseUncheckedAnswers, requireSchema } from './route-rules.ts';
 import { addBookingRoutes } from './routes/bookings.ts';
 import { addHealthRoute } from './routes/health.ts';
+import { addPaymentRoutes } from './routes/payments.ts';
 
 interface AppOptions {
   pool: Pool; // Must be unused so far. The app closes it when the app closes.
   logger: false | Pick<FastifyLoggerOptions, 'level' | 'stream'>;
   holdSeconds?: number;
+  paymentSecret: string; // Shared with the payment provider.
 }
 
-export function buildApp({ pool, logger, holdSeconds }: AppOptions): FastifyInstance {
+export function buildApp({ pool, logger, holdSeconds, paymentSecret }: AppOptions): FastifyInstance {
   const app = fastify({
     logger: logger && { ...logger, serializers: logSerializers },
     // Time to receive a whole request, and its headers. Node checks these once per interval.
@@ -37,6 +39,7 @@ export function buildApp({ pool, logger, holdSeconds }: AppOptions): FastifyInst
   closeCleanly(app, pool);
   addHealthRoute(app, pool);
   addBookingRoutes(app, pool, holdSeconds);
+  addPaymentRoutes(app, pool, paymentSecret);
   return app;
 }
 

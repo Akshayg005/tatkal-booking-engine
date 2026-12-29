@@ -15,12 +15,13 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 
 | Invariant | Named tests |
 |---|---|
-| I1, one buyer at a time | In [invariants.test.ts](../tests/invariants.test.ts): "I1, I2: random holds, payments, expiries and cancellations never sell a berth twice, and every hold ends once" and "I1: the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "I1: a berth is sold again only for segments that do not overlap" |
+| I1, one buyer at a time | In [invariants.test.ts](../tests/invariants.test.ts): "I1, I2, I3, I6: random holds, payments, expiries and cancellations never sell a berth twice, and no payment is lost", "I1: a paid berth stays taken, for the search as well" and "I1: the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "I1: a berth is sold again only for segments that do not overlap" |
 | I1, buyers at the same moment | In [bookings.test.ts](../tests/bookings.test.ts): "I1: when another sale of the last berth finishes first, the slower buyer hears that it is sold out". In [races.test.ts](../tests/adversarial/races.test.ts): "I1: bookings racing with repeated cancellations never sell a berth twice, and every answer is true". In [waiting-buyers.test.ts](../tests/adversarial/waiting-buyers.test.ts): "I1: when a sale is undone, the buyers who waited for it share the berth, and every answer is true". `npm run bench` adds heavier races |
-| I2 | All tests in [holds.test.ts](../tests/holds.test.ts) whose name starts with "I2", and the random test above. They change the hold directly in the database, because payments and the worker are still being built |
-| I4, I6 | None yet. The waitlist and payments are still to come in Gate 3 |
+| I2 | All tests in [holds.test.ts](../tests/holds.test.ts) and [payments.test.ts](../tests/payments.test.ts) whose name starts with "I2", and the random test above. They end overdue holds directly in the database, because the worker is still being built |
+| I4 | None yet. The waitlist is still to come in Gate 3 |
 | I3, retried requests | All tests in [repeats.test.ts](../tests/repeats.test.ts) and [adversarial/repeats.test.ts](../tests/adversarial/repeats.test.ts) whose name starts with "I3" |
-| I3, payments | None yet. Payments arrive in Gate 3 |
+| I3, payments | All tests in [payments.test.ts](../tests/payments.test.ts) whose name starts with "I3", and the random test above |
+| I6 | All tests in [payments.test.ts](../tests/payments.test.ts) with "I6" in their name, and the random test above. So far they check that the refund is written down. Paying it back is the worker's job, which is still to come |
 | I5 | None yet. The README has no measured numbers |
 
 `npm test` runs all of them, with 200 random sequences. `npm run test:invariants -- 5000` runs 5,000.

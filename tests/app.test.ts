@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { buildApp } from '../src/app.ts';
 import { createPool } from '../src/db.ts';
 import { NO_FIELDS } from '../src/route-rules.ts';
-import { DATABASE_URL, appForTest } from './helpers.ts';
+import { DATABASE_URL, PAYMENT_SECRET, appForTest } from './helpers.ts';
 
 const answer = {
   querystring: NO_FIELDS,
@@ -117,6 +117,6 @@ test('an address that cannot be read is refused in the same shape as other error
 
 test('closing the app closes its database connections', async () => {
   const pool = createPool(DATABASE_URL);
-  await buildApp({ pool, logger: false }).close();
+  await buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: false }).close();
   assert.equal(pool.ended, true);
 });

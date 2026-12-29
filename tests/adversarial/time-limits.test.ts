@@ -6,14 +6,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Client } from 'pg';
 import { buildApp } from '../../src/app.ts';
 import { createPool } from '../../src/db.ts';
-import { DATABASE_URL, withNewKey } from '../helpers.ts';
+import { DATABASE_URL, PAYMENT_SECRET, withNewKey } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 
 /** A train with 20 berths, and a server with a single database connection, as if other requests kept the other nine busy. */
 async function setUp(t: TestContext) {
   const pool = createPool(DATABASE_URL);
   pool.options.max = 1;
-  const app = buildApp({ pool, logger: false });
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: false });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B'], berths: 20 });
   const buy = () => app.inject({
@@ -23,8 +23,8 @@ async function setUp(t: TestContext) {
   /** Somebody else's sale of berth 1, left unfinished. */
   const beginSale = async (stranger: Client) => {
     await stranger.query('BEGIN');
-    await stranger.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
-      SELECT $1, r.id, b.id, 0, 1, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number)
+    await stranger.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+      SELECT $1, r.id, b.id, 0, 1, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes' FROM runs r JOIN berths b USING (train_number)
       WHERE train_number = $1 AND b.number = 1`, [train]);
   };
   return { pool, buy, beginSale };

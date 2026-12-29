@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { buildApp } from '../../src/app.ts';
 import { createPool } from '../../src/db.ts';
-import { appForTest } from '../helpers.ts';
+import { PAYMENT_SECRET, appForTest } from '../helpers.ts';
 import { openWire, until } from './support.ts';
 
 test('health recovers after a long outage with many requests waiting', async (t) => {
@@ -56,7 +56,7 @@ test('a database that goes silent is given up on in time, and health recovers', 
 test('using up every connection answers 503 in time, and health recovers', async (t) => {
   const wire = await openWire(t);
   const pool = createPool(wire.url);
-  const app = buildApp({ pool, logger: false });
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: false });
   t.after(() => app.close());
   const health = async () => (await app.inject({ method: 'GET', url: '/health' })).statusCode;
 

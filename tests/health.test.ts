@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildApp } from '../src/app.ts';
 import { createPool } from '../src/db.ts';
-import { DATABASE_URL, DEAD_DATABASE_URL, appForTest } from './helpers.ts';
+import { DATABASE_URL, DEAD_DATABASE_URL, PAYMENT_SECRET, appForTest } from './helpers.ts';
 
 test('health answers ok when the database answers', async (t) => {
   const response = await appForTest(t).inject({ method: 'GET', url: '/health' });
@@ -18,7 +18,7 @@ test('health answers 503 when the database is off, without leaking connection de
 
 test('losing an idle database connection does not crash the server, and health recovers', async (t) => {
   const pool = createPool(DATABASE_URL);
-  const app = buildApp({ pool, logger: false });
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: false });
   t.after(() => app.close());
   const { rows } = await pool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
 

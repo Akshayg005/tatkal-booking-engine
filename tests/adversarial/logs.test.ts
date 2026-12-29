@@ -1,5 +1,6 @@
 // Claim: the log shows what happened, holds no personal data, and cannot be flooded by one client.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import net from 'node:net';
 import { test, type TestContext } from 'node:test';
@@ -8,7 +9,7 @@ import type { Pool } from 'pg';
 import { buildApp } from '../../src/app.ts';
 import { createPool } from '../../src/db.ts';
 import { NO_FIELDS } from '../../src/route-rules.ts';
-import { DATABASE_URL, OWNER_DATABASE_URL } from '../helpers.ts';
+import { DATABASE_URL, OWNER_DATABASE_URL, PAYMENT_SECRET, sendPayment } from '../helpers.ts';
 import { portOf, until } from './support.ts';
 
 const schema = { querystring: NO_FIELDS, response: { 200: NO_FIELDS } };
@@ -17,7 +18,7 @@ function appWithLog(t: TestContext, databaseUrl = DATABASE_URL): { app: FastifyI
   const lines: string[] = [];
   const stream = { write: (line: string) => { lines.push(line); } };
   const pool = createPool(databaseUrl);
-  const app = buildApp({ pool, logger: { level: 'info', stream } });
+  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool, logger: { level: 'info', stream } });
   t.after(() => app.close());
   return { app, pool, lines };
 }
@@ -62,6 +63,19 @@ test('a booking id is not logged, because it is enough to cancel the booking', a
   for (const url of [`/${id}`, `/bookings;${id}`, `/bookings/${id}/cancle`, `/bookings%2F${id}`, `/bookings/${id}/%zz`]) await app.inject({ method: 'GET', url });
   assert.match(lines.join(''), /"url":"\/bookings"/);
   assert.doesNotMatch(lines.join(''), new RegExp(id));
+});
+
+test('payment messages are logged without the booking id or a signature, and a payment number that was used twice is named', async (t) => {
+  const { app, lines } = appWithLog(t);
+  const [bookingId, other, paymentId] = [randomUUID(), randomUUID(), `pay_${randomUUID()}`];
+  await sendPayment(app, { paymentId, bookingId, amountPaise: 1 });
+  assert.doesNotMatch(lines.join(''), new RegExp(paymentId));
+  await sendPayment(app, { paymentId, bookingId: other, amountPaise: 1 });
+  await sendPayment(app, { paymentId, bookingId, amountPaise: 1 }, { secret: 'somebody-elses-secret' });
+  const log = lines.join('');
+  assert.match(log, new RegExp(`"level":50.*"paymentId":"${paymentId}"`));
+  assert.match(log, /wrong signature/);
+  assert.doesNotMatch(log, new RegExp(`${bookingId}|${other}|v1=`));
 });
 
 test('PostgreSQL leaves the text and the details of failed queries out of its own log', async (t) => {

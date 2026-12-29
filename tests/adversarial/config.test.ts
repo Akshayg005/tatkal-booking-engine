@@ -8,7 +8,7 @@ test('an empty HOST does not open the server to every network', () => {
   // Node treats an empty host as "listen on every address".
   let host: string | undefined;
   try {
-    ({ host } = readConfig({ DATABASE_URL, HOST: '' }));
+    ({ host } = readConfig({ DATABASE_URL, PAYMENT_SECRET: 'at-least-16-characters', HOST: '' }));
   } catch {
     return; // Refusing to start is a good answer too.
   }

@@ -6,6 +6,7 @@ export interface Config {
   port: number;
   logLevel: string;
   holdSeconds: number;
+  paymentSecret: string;
 }
 
 /** Reads the settings once, at startup, so a bad setting stops the server before it takes requests. */
@@ -13,12 +14,16 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
   const databaseUrl = readDatabaseUrl(env, 'DATABASE_URL');
   // Node reads an empty host as "listen on every network".
   if (env.HOST === '') throw new Error('HOST must not be empty. Leave it out to use 127.0.0.1.');
+  const paymentSecret = env.PAYMENT_SECRET ?? '';
+  // Whoever guesses it can confirm bookings without paying. The message leaves the value out.
+  if (paymentSecret.length < 16) throw new Error('PAYMENT_SECRET must have at least 16 characters.');
   return {
     databaseUrl,
     host: env.HOST ?? '127.0.0.1',
     port: readNumber(env, 'PORT', 3000, 65_535),
     logLevel: env.LOG_LEVEL ?? 'info',
     holdSeconds: readNumber(env, 'HOLD_SECONDS', HOLD_SECONDS, 3600),
+    paymentSecret,
   };
 }
 

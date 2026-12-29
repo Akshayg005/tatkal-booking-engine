@@ -4,7 +4,8 @@ import { createPool } from './db.ts';
 
 const config = readConfig(process.env);
 const app = buildApp({
-  pool: createPool(config.databaseUrl), logger: { level: config.logLevel }, holdSeconds: config.holdSeconds,
+  pool: createPool(config.databaseUrl), logger: { level: config.logLevel },
+  holdSeconds: config.holdSeconds, paymentSecret: config.paymentSecret,
 });
 
 async function shutdown(signal: string): Promise<void> {

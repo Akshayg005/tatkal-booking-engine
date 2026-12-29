@@ -1,4 +1,4 @@
-// I1 and I2 under random holds, payments, expiries and cancellations, by one user at a time. races.test.ts adds buyers at the same moment.
+// I1, I2, I3 and I6 under random holds, payments, expiries and cancellations, by one user at a time. races.test.ts adds buyers at the same moment.
 // For thousands of sequences: npm run test:invariants -- 5000
 // A failure prints a seed and a path. To repeat its shortest sequence: npm run test:invariants -- 1 <seed> <path>
 import assert from 'node:assert/strict';
@@ -8,6 +8,7 @@ import * as fc from 'fast-check';
 import type { Pool } from 'pg';
 import { book, cancelBooking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
+import { recordPayment } from '../src/payments.ts';
 import { DATABASE_URL } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
@@ -29,7 +30,7 @@ const bookStep: fc.Arbitrary<Step> = fc.integer({ min: 0, max: STATIONS.length -
 const payStep: fc.Arbitrary<Step> = fc.nat({ max: MAX_STEPS }).map((nth) => ({ pay: nth }));
 const cancelStep: fc.Arbitrary<Step> = fc.nat({ max: MAX_STEPS }).map((nth) => ({ cancel: nth }));
 // Without size: 'max', fast-check would stop at 10 steps.
-const steps = fc.array(fc.oneof({ weight: 5, arbitrary: bookStep }, { weight: 2, arbitrary: payStep }, { weight: 2, arbitrary: cancelStep },
+const steps = fc.array(fc.oneof({ weight: 5, arbitrary: bookStep }, { weight: 3, arbitrary: payStep }, { weight: 2, arbitrary: cancelStep },
   { weight: 1, arbitrary: fc.constant<Step>('expire') }), { minLength: 1, maxLength: MAX_STEPS, size: 'max' });
 
 /** Finds double sales by comparing every pair of stops itself, without the constraint or its range type. */
@@ -42,17 +43,19 @@ async function doubleSales(pool: Pool, train: string): Promise<number> {
   return rows[0]?.count ?? -1;
 }
 
-test('I1, I2: random holds, payments, expiries and cancellations never sell a berth twice, and every hold ends once', { timeout: TIME_LIMIT + 10_000 }, async (t) => {
+test('I1, I2, I3, I6: random holds, payments, expiries and cancellations never sell a berth twice, and no payment is lost', { timeout: TIME_LIMIT + 10_000 }, async (t) => {
   t.diagnostic(`${SEQUENCES} sequences, seeds ${SEED} to ${SEED + LANES - 1}`);
   const pool = createPool(DATABASE_URL);
   t.after(() => pool.end());
-  const counts = { held: 0, refused: 0, paid: 0, paidLate: 0, expired: 0, cancelled: 0 };
+  const counts = { held: 0, refused: 0, paid: 0, paidLate: 0, paidTwice: 0, expired: 0, cancelled: 0 };
 
   const runSequence = async (sequence: Step[], signal?: AbortSignal) => {
     const train = await addTrain({ stations: STATIONS, berths: BERTHS });
     // What we expect: for each berth, who holds each segment.
     const berths = Array.from({ length: BERTHS }, () => Array<string>(STATIONS.length - 1).fill(''));
-    const active: { id: string; state: 'held' | 'over' | 'confirmed' }[] = [];
+    const active: { id: string; fare: number; state: 'held' | 'over' | 'confirmed'; paymentId?: string }[] = [];
+    const refunds: string[] = [];
+    const payments: string[] = [];
     const ended = new Map<string, string>();
     const end = (id: string, status: string) => {
       for (const segments of berths) segments.forEach((holder, i) => { if (holder === id) segments[i] = ''; });
@@ -76,17 +79,25 @@ test('I1, I2: random holds, payments, expiries and cancellations never sell a be
         const chosen = active[nth % active.length];
         if (!chosen) continue;
         if ('pay' in step) {
-          const { rowCount } = await pool.query(`UPDATE bookings SET status = 'confirmed'
-            WHERE id = $1 AND status = 'held' AND now() < hold_expires_at`, [chosen.id]);
-          assert.equal(rowCount, chosen.state === 'held' ? 1 : 0);
-          if (chosen.state === 'held') { chosen.state = 'confirmed'; counts.paid += 1; }
-          if (chosen.state === 'over') counts.paidLate += 1;
+          const paymentId = randomUUID();
+          payments.push(paymentId);
+          const payment = { paymentId, bookingId: chosen.id, amountPaise: chosen.fare };
+          assert.equal(await recordPayment(pool, payment), chosen.state === 'held' ? 'confirmed' : 'refund');
+          assert.equal(await recordPayment(pool, payment), 'repeated');
+          if (chosen.state === 'held') {
+            Object.assign(chosen, { state: 'confirmed', paymentId });
+            counts.paid += 1;
+          } else {
+            refunds.push(paymentId);
+            counts[chosen.state === 'over' ? 'paidLate' : 'paidTwice'] += 1;
+          }
           continue;
         }
         const over = chosen.state === 'over'; // Then it is too late to cancel, and the berth stays blocked until the hold is ended.
         assert.equal((await cancelBooking(pool, chosen.id))?.status, over ? 'expired' : 'cancelled');
         if (over) continue;
         end(chosen.id, 'cancelled');
+        if (chosen.paymentId !== undefined) refunds.push(chosen.paymentId);
         active.splice(active.indexOf(chosen), 1);
         counts.cancelled += 1;
         continue;
@@ -104,13 +115,16 @@ test('I1, I2: random holds, payments, expiries and cancellations never sell a be
       assert.ok(typeof result === 'object', `berth ${free + 1} is free, but the answer was ${JSON.stringify(result)}`);
       assert.equal(result.berth, free + 1);
       berths[free]?.fill(result.id, from, to);
-      active.push({ id: result.id, state: inTime ? 'held' : 'over' });
+      active.push({ id: result.id, fare: result.farePaise ?? 0, state: inTime ? 'held' : 'over' });
       counts.held += 1;
     }
     assert.equal(await doubleSales(pool, train), 0, 'a berth was sold twice');
     const { rows } = await pool.query<{ id: string; status: string }>('SELECT id, status FROM bookings WHERE train_number = $1', [train]);
     const expected = new Map([...ended, ...active.map(({ id, state }) => [id, state === 'over' ? 'held' : state] as const)]);
     assert.deepEqual(new Map(rows.map(({ id, status }) => [id, status])), expected);
+    const jobs = await pool.query<{ paymentId: string }>(`SELECT payment_id AS "paymentId" FROM outbox
+      WHERE kind = 'refund' AND payment_id = ANY ($1)`, [payments]);
+    assert.deepEqual(jobs.rows.map(({ paymentId }) => paymentId).sort(), refunds.sort());
   };
 
   // One check runs its sequences one after another, so several checks run side by side.
@@ -136,8 +150,9 @@ test('I1: a paid berth stays taken, for the search as well', async (t) => {
   t.after(() => pool.end());
   const train = await addTrain({ stations: ['A', 'B'], berths: 1 });
   const buy = () => book(pool, { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha' }, randomUUID());
-  await buy();
-  await pool.query("UPDATE bookings SET status = 'confirmed' WHERE train_number = $1", [train]);
+  const booking = await buy();
+  assert.ok(typeof booking === 'object');
+  assert.equal(await recordPayment(pool, { paymentId: randomUUID(), bookingId: booking.id, amountPaise: 15_000 }), 'confirmed');
   assert.equal(await buy(), 'sold_out');
 });
 
@@ -147,12 +162,13 @@ test('I1: the database refuses an overlapping sale even if our code asks for it'
   const train = await addTrain({ stations: STATIONS, berths: 1 });
   await asOwner((owner) => owner.query("INSERT INTO runs (train_number, departs_on) VALUES ($1, '2030-06-16')", [train]));
   const insert = (from: number, to: number, date = DATE) => pool.query(`
-    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
-    SELECT $1, r.id, b.id, $2, $3, 'Asha', gen_random_uuid(), 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number)
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+    SELECT $1, r.id, b.id, $2, $3, 'Asha', gen_random_uuid(), 'held', now() + interval '5 minutes' FROM runs r JOIN berths b USING (train_number)
     WHERE train_number = $1 AND r.departs_on = $4`, [train, from, to, date]);
   await insert(1, 3);
   await assert.rejects(insert(2, 4), /no_berth_sold_twice/);
-  await pool.query("UPDATE bookings SET status = 'confirmed' WHERE train_number = $1", [train]); // Paid or not, the berth is taken.
+  const { rows: [first] } = await pool.query<{ id: string }>('SELECT id FROM bookings WHERE train_number = $1', [train]);
+  assert.equal(await recordPayment(pool, { paymentId: randomUUID(), bookingId: first?.id ?? '', amountPaise: 30_000 }), 'confirmed'); // Paid or not, the berth is taken.
   await assert.rejects(insert(1, 3), /no_berth_sold_twice/);
   await assert.rejects(insert(4, 99), /foreign key/); // There is no stop 99.
   await insert(3, 5);

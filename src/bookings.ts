@@ -83,9 +83,8 @@ export async function tryToBook(
       ORDER BY CASE WHEN $8 THEN random() END, b.coach, b.number
       LIMIT 1
     ), new AS (
-      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
-      SELECT $2, $1, free.id, $4, $5, $6, $7, 'held', now() + make_interval(secs => $9),
-        ($5 - $4) * (SELECT paise_per_part FROM fares WHERE train_number = $2 AND class = $3)
+      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+      SELECT $2, $1, free.id, $4, $5, $6, $7, 'held', now() + make_interval(secs => $9)
       FROM free
       WHERE NOT EXISTS (SELECT FROM earlier) -- A repeat must not wait for the sale of a berth that it does not need.
       -- Somebody may be taking the same berth, or using the same key, right now. Then PostgreSQL waits for them, and leaves
@@ -133,12 +132,14 @@ export async function findBooking(pool: Pool, id: string): Promise<Booking | und
   return rows[0] && withoutGaps(rows[0]);
 }
 
-/** Frees the berth at once. If the booking has ended already, nothing changes, and the answer says how it ended. */
+/** Frees the berth at once, and pays back what was paid. If the booking has ended already, nothing changes, and the answer says how it ended. */
 export async function cancelBooking(pool: Pool, id: string): Promise<Booking | undefined> {
   const { rows } = await pool.query<Row>(`
     WITH booking AS (
-      UPDATE bookings SET status = 'cancelled', cancelled_at = now()
-      WHERE id = $1 AND (status = 'confirmed' OR status = 'held' AND now() < hold_expires_at) RETURNING *
+      UPDATE bookings SET status = 'cancelled'
+      WHERE id = $1 AND status IN ('held', 'confirmed') RETURNING * -- The database skips a hold that is over (0016).
+    ), refund AS (
+      INSERT INTO outbox (kind, booking_id, payment_id) SELECT 'refund', id, payment_id FROM booking WHERE payment_id IS NOT NULL
     ) ${DESCRIBE_BOOKING}`, [id]);
   return rows[0] ? withoutGaps(rows[0]) : findBooking(pool, id);
 }
