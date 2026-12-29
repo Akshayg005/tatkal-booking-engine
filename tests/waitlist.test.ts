@@ -282,7 +282,10 @@ test('a circle of waiting between a buyer and a promotion is undone, and the ber
   const sold = await buy('A', 'C');
   const [first, second] = [await wait('A', 'D'), await wait('A', 'B')];
   // The promotion of the first waits for this buyer's C to D. Then the buyer's transaction needs the first's row, which the promotion has locked.
-  const cancelled = await meet(t, (client) => holdIn(client, train, 2, 3), () => cancelBooking(pool, sold.id), 'COMMIT', (client) => cancelIn(client, first));
+  const cancelled = await meet(t, (client) => holdIn(client, train, 2, 3), () => cancelBooking(pool, sold.id), 'COMMIT', async (client) => {
+    await sleep(300); // Whoever has waited for a second first is told of the circle, and that must be the promotion.
+    await cancelIn(client, first);
+  });
   assert.equal(cancelled?.status, 'cancelled');
   assert.deepEqual(await look(first, second), ['cancelled', 'held 1']);
 });
@@ -300,6 +303,7 @@ test('a second circle in the same cancellation undoes all of it, and repeating t
     const cancelling = asOwner((client) => cancelIn(client, sold)).then(() => 'saved', (error: unknown) => (error as { code?: string }).code);
     await until('the promotion to wait for the buyer', async () =>
       (await pool.query('SELECT FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))', [self?.pid])).rowCount === 1);
+    await sleep(300); // Whoever has waited for a second first is told of the circle, and that must be the promotion.
     await cancelIn(buyer, first); // The first circle. The promotion gives back what it has locked for the first in line, and tries again.
     await sleep(300);
     const second = cancelIn(buyer, sold).catch(() => undefined); // The cancellation keeps this row until its end, so now neither can go on.
@@ -354,6 +358,7 @@ test('no database user can keep a turn beyond its transaction, or lock a line in
     for (const [user, sql] of [[pool, 'SELECT FROM lines FOR UPDATE'], [worker, 'SELECT FROM lines FOR UPDATE'], [pool, 'DO $$ BEGIN LOCK TABLE lines; END $$'], [worker, "SELECT take_turn(1, 'SL')"]] as const) {
       await assert.rejects(user.query(sql), { code: '42501' }, sql);
     }
+    await assert.rejects(pool.query("SELECT take_turn($1, 'no such class')", [run?.id]), { code: '23514' }); // Otherwise it would leave a row that nobody can remove.
     assert.equal((await cancelBooking(pool, sold.id))?.status, 'cancelled');
   } finally {
     client.release(true);

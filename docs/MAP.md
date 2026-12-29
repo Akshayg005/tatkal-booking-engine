@@ -48,7 +48,7 @@ flowchart LR
 | Prices and holds | [0004-holds.sql](../migrations/0004-holds.sql) |
 | Payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql), [0007-unreadable-payments.sql](../migrations/0007-unreadable-payments.sql) |
 | The rules that a hold ends exactly once, and that a payment is never both used and refunded | The newest version of the steps is in [0010-waitlist.sql](../migrations/0010-waitlist.sql), the rule for refunds in [0008-worker-user.sql](../migrations/0008-worker-user.sql), and more rules in [0009-cancelling-pays-back.sql](../migrations/0009-cancelling-pays-back.sql): cancelling a paid booking writes its refund, and the worker can only let holds expire |
-| Waitlist | [0010-waitlist.sql](../migrations/0010-waitlist.sql): the place in line. [0011-shorter-turns.sql](../migrations/0011-shorter-turns.sql): the turn, and who gets a freed berth |
+| Waitlist | [0010-waitlist.sql](../migrations/0010-waitlist.sql): the place in line. [0011-shorter-turns.sql](../migrations/0011-shorter-turns.sql): the turn, and who gets a freed berth. [0012-only-known-classes-in-line.sql](../migrations/0012-only-known-classes-in-line.sql) |
 | Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns are in [0006-worker.sql](../migrations/0006-worker.sql), and its database user is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
 | Payment provider and messages to passengers, both simulated in one program | [outside.ts](../simulated/outside.ts); [start.ts](../simulated/start.ts) starts it with its settings |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
@@ -200,8 +200,9 @@ sequenceDiagram
   participant D as PostgreSQL
   participant O as Payment provider or messages to passengers
   loop every second
-    W->>D: end the holds that are over, for one class of one train after another (up to 100 at once)
-    Note over W: a class that fails rests, first for 1 second and at most for 1 minute
+    W->>D: end the holds that are over, up to 100 at once, of any trains
+    Note over W: if that fails, one class of one train at a time, until the one that fails is found
+    Note over W: that class rests, first for 1 second and at most for 1 minute, and then gets smaller steps
   end
   loop in 4 lanes for refunds and 4 for messages, until nothing is due, then again every second
     W->>D: take one job that is due, and move its next try into the future

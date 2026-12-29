@@ -43,6 +43,9 @@ The deadline is stored, and a hold lasts five minutes. Nothing has been measured
   `expired` or `cancelled`, and `confirmed` to `cancelled`. The database also works out the price, and refuses a hold of more than an hour.
 - **The worker looks once a second.** Until then the berth stays blocked. On our laptop every hold was ended within about a second of its deadline, also
   when a thousand ended at the same moment (measured in `worker.test.ts`, which prints the times). If the worker is down, it takes until it is back.
+- **One train never holds up the others.** A round ends up to 100 holds of any trains, because after a rush many trains have some that end together. If a
+  round fails, the worker goes class by class until it finds the one that fails. That class rests, from a second up to a minute, and then gets a quarter
+  as many holds at once, down to one, in case it was only too much: on a train with many stops, one freed berth can serve many people in line.
 
 `POST /bookings` stays, but now it makes a hold: 201 with the status `held`, the price and the deadline. Only a payment confirms it
 (0017). A repeat with the same key gives the same row in whatever state it is by then, also `expired`. Bookings from before this

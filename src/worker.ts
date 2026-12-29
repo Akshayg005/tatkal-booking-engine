@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { stopOnOldTables } from './check-tables.ts';
 import { readWorkerConfig } from './config.ts';
 import { createPool, surviveLostConnections } from './db.ts';
-import { doJob, expireHolds, type Log, type Resting } from './jobs.ts';
+import { doJob, expireHolds, Resting, type Log } from './jobs.ts';
 import { logSerializers } from './logging.ts';
 import { repeat } from './repeat.ts';
 
@@ -32,7 +32,7 @@ await stopOnOldTables(pool, (reason) => {
   process.exit(1);
 });
 log('info', 'worker started');
-const resting: Resting = new Map();
+const resting = new Resting();
 const options = { log, stop: stopping.signal, onHang: () => process.exit(1) }; // Docker starts us again.
 await Promise.all([
   repeat('ending holds', async () => {

@@ -83,14 +83,17 @@ export async function book(
   };
   const journey = await findJourney(pool, wanted);
   if (typeof journey === 'string') return journey;
-  const deadline = performance.now() + RETRY_FOR; // Only now, because findJourney may have waited for a free connection.
+  let deadline = performance.now() + RETRY_FOR; // Only now, because findJourney may have waited for a free connection.
   let result = await attempt('first');
   while (performance.now() < deadline) {
     if (result === 'just_sold') result = await attempt('random');
     else if (result === 'sold_out' && wanted.waitlist) {
-      // Without a place in line, a berth has become free. Joining may have waited for a long time, so this look does not depend on the time that is left.
       checkTime('buyers');
-      result = await joinLine(line, journey, wanted, key) ?? await attempt('random');
+      const answer = await joinLine(line, journey, wanted, key);
+      // Without a place in line, a berth has become free. Joining may have used up the time, and others want that berth too, so there is time for several tries
+      // again. checkTime() still ends everything in good time.
+      if (!answer) deadline = performance.now() + RETRY_FOR;
+      result = answer ?? await attempt('random');
     } else break;
   }
   if (result === 'sold_out' && wanted.waitlist) result = 'just_sold'; // They would have waited, so tell them to try again.

@@ -51,9 +51,12 @@ SEC-034, added SEC-035 to SEC-039, and notes at SEC-017, SEC-018 and SEC-020. Ch
 - The upgrade from 0009 to 0010 changed no row besides the new class. The old server kept working on the new tables, but answered 404 for somebody who waits.
 - The server, the worker and the simulated outside run as `node` without any capability, on a read-only file system. The worker's `/tmp` takes 1 MB and starts no programs. CI has no secrets and may only read the code, and
   `tests/smoke.ts` talks to 127.0.0.1 only. `ANALYZE` in the setup caused nothing to report.
-Fifteenth audit: 2026-12-29, on commit `10b7232` (the chaos run), **not finished**: the code was read, but nothing was run. No finding so far. From reading: `chaos/run.ts` publishes its PostgreSQL on 127.0.0.1 only,
-at a random port, and its owner's password differs from the one in `compose.yaml`. Our servers and workers get `PATH`, `SystemRoot` and their own settings, and nothing else from this machine. The two secrets are random for each run.
-`.dockerignore` keeps `chaos/` out of the image, and `simulated/start.ts` does not use the two new options of `simulated/outside.ts`.
+Fifteenth audit: 2026-12-29, on commits `10b7232` (the chaos run) and `5e5d14e` (the fixes for SEC-035 to SEC-039), in a PostgreSQL container of its own. It re-tested SEC-035 to SEC-039 and added SEC-040 and SEC-041. The chaos run
+has no finding:
+- In one run of 60 s, its programs listened on and talked to 127.0.0.1 only, and never to the ports of the running service. Its database password differs from the one in `compose.yaml`, and its programs get nothing from this machine but `PATH` and `SystemRoot`.
+  The run ended without problems, and the service's containers did not restart.
+- With the port of its database taken just before the start, it stopped with an error and left no container and no volume. If the container's name is taken, the other container stays. On Windows, a server ends when the program that started it is killed.
+- `.dockerignore` keeps `chaos/` out of the image, and `simulated/start.ts` does not use the options that were added for the chaos run.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -783,7 +786,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-035: a long line stops the end of every hold, on all trains
 
 - **Severity:** Medium (High once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/jobs.ts` lines 4 and 32 to 41, `migrations/0010-waitlist.sql` lines 108 to 142
 - **Evidence:** The worker ends up to 100 holds in one statement, and for each freed berth the database looks through the line for that class. On one processor, with 72 overdue holds, a round took about 0.8 s
   with 10,000 people in line. With 60,000 it failed after the limit of 2 s, and so did all six rounds: `canceling statement due to statement timeout`. The limit is reached somewhere from 30,000 on. Nothing is saved then, and the next round
@@ -792,12 +795,16 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Attack:** A script takes all berths of a class and then joins its line 60,000 times. When its holds are over, the worker gets stuck for good, and no unpaid berth on any train is ever sold again.
 - **Suggested fix:** End fewer holds in one statement. With 10 instead of 100, all 72 ended in 3 s, the slowest round took 0.5 s, and none failed. After a round that fails, try the holds one by one, so that a bad one cannot hold up
   the others. Before deploying: a limit for the length of a line, and for each user (SEC-018).
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, fifteenth audit, fixed as it was reported. With two processors, 72 overdue holds beside 60,000 people in line ended in 57 ms, and 100 beside 150,000 in 108 ms. A class that fails no longer stops the others. What is left:
+  - Many short journeys can still make a class fail for good, see SEC-040. More than about 30 classes that fail can hold up one that failed only once, see SEC-041.
+  - Four connections that cancelled an overdue hold again and again kept it locked, so the worker skipped it, and its class rested. That hold was still there after 22 s. In 100 s of this, 18 holds of other buyers in the class ended
+    within a second. By reading the code, somebody else's berth can wait a minute at most.
+- **Upgrade:** migration 0011 changed no booking. In 40 rounds with the old and the new server at the same time, nobody waited while a berth was free.
 
 ### SEC-036: a database user that keeps one turn stops the end of every hold
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `migrations/0010-waitlist.sql` lines 35 and 36, `src/jobs.ts` lines 32 to 41
 - **Evidence:** `take_turn()` is a lock that every database user can take, with the function or with `pg_advisory_lock`. While `booking_app` or `booking_worker` kept it for one class of one train, cancelling a berth and joining the line there got a
   500 after 2 s. All three rounds of the worker failed too, and an overdue hold on another day's train did not end. A lock taken for the session was still there after 6 s without a transaction, so the limit for idle
@@ -805,12 +812,15 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Attack:** Someone who can run SQL as the server or the worker opens one connection and takes one lock. From then on, no hold that is over ends on any train, until somebody closes that connection.
 - **Suggested fix:** As in SEC-035, do not let one train hold up the others. To close the rest, lock a row that only the owner may lock, as `lock_payment()` does. Taking away the right to call `take_turn()` is not enough. If it happens,
   `pg_locks` shows the connection, and `pg_terminate_backend` ends it.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, fifteenth audit, fixed as it was reported. The worker's user can no longer take a turn, and neither user can read, lock or change `lines`. `booking_app` can still keep a turn for as long as its connection is open, because it needs
+  the right for joining. That now costs only this class: cancelling a berth and joining got a 500 after 2 s, while giving up waiting, and everything in the other class, still worked. With 30 people trying to join that line, one ordinary booking took 1.8 s.
+  - With turns of many classes, see SEC-041.
+  - New, and harmless today: `take_turn()` takes any text as the class. One statement of `booking_app` made 20,000 rows in `lines`, which it cannot remove. A `CHECK` on the four classes would stop that.
 
 ### SEC-037: a web page can pay through the simulated provider, and perhaps read all booking ids and names
 
 - **Severity:** Low (High if the simulated provider is ever deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `simulated/outside.ts` lines 70 to 101, `src/app.ts`
 - **Evidence:** Neither program looks at the `Host` or the `Origin` of a request.
   - Another site: `POST /pay` with `Origin: https://evil.example` and `content-type: text/plain`, which browsers send without asking first, got a 202, and the booking was `confirmed`. `POST /bookings/<id>/cancel` from another site got a 200.
@@ -820,12 +830,14 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Attack:** Someone who runs this on their laptop opens a bad web page. The page reads the list of payments and cancels every booking in it.
 - **Suggested fix:** Answer only if `Host` is `127.0.0.1`, `localhost` or the name in the Compose network, and take `/pay` only as `application/json`. On our server, a list of allowed hosts from the settings stops the same trick. Never deploy the simulated provider, as
   `docs/STATE.md` says. Its code is in the server's image, but does nothing there unless it is started.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, fifteenth audit, fixed. Both programs answered 400 to `evil.example`, `localhost.`, `127.0.0.1.evil.example`, `0.0.0.0`, an empty `Host` and none at all, on every address including `/health`. They answered to `localhost`,
+  `127.0.0.1` and `[::1]`, with any port. `X-Forwarded-Host` changes nothing. `/pay` takes only `application/json` (415 for text, forms and none), and the browser's question before it gets a 404. Bad values of `ALLOWED_HOSTS` stop the server.
+  Two `Host` headers, or a whole address in the first line, can still show another name, but a browser sends neither. A page that knows a booking's id can still cancel it (SEC-017).
 
 ### SEC-038: a few thousand requests stop the simulated provider, and it forgets every payment
 
 - **Severity:** Low (does not apply once deployed, if a real provider takes its place)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `simulated/outside.ts` lines 28, 36 and 57
 - **Evidence:** It keeps every order for ever, with a `bookingId` of any length. A long one makes its message larger than the 4,096 bytes that our server takes, so the server says 413, and the provider repeats that for ever, in up to
   10 copies. With fewer than 1,500 such orders it used a whole processor, and `GET /health` had no answer after 20 s. Docker showed `unhealthy`, but does not restart it for that. Separately, about 55,000 orders in 28 s
@@ -833,18 +845,44 @@ For fixed findings, the location and evidence describe the code as it was before
   12 odd requests did not crash it.
 - **Attack:** A web page or a program on this laptop sends such orders. Payments get lost, and refunds and messages have to wait until somebody restarts the provider.
 - **Suggested fix:** Take only a `bookingId` of at most 100 characters, keep only the fields that are needed, and stop repeating after a 4xx answer. Say no (503) above some thousand orders.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, fifteenth audit, fixed. A `bookingId` of 101 characters gets a 400, other fields are not kept, and after a 413 each copy was sent once. With 7,929 orders of 10 copies in 22 s, it kept working. With a server that
+  always answered 500, it became slow, but was normal again 2.4 s after the server recovered. By reading, it says 503 from 10,000 orders on, until somebody restarts it. That is fine for a simulation.
 
 ### SEC-039: a new server on old tables cancels paid bookings without a refund
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/bookings.ts` lines 155 to 163, `src/server.ts`
 - **Evidence:** Since `74fb762` the database writes the refund, and the server relies on it without checking that migration 0009 is there. The server of that commit, on tables up to 0008, cancelled a paid booking with a 200, and wrote no refund and no message.
   Applying 0009 and cancelling again did not repair it. With 0010 this cannot happen to that extent any more: the current server got an error for every booking on tables up to 0009. The other way round is safe: the old server on
   tables with 0009 got a 500 for cancelling, the booking stayed paid, and the new server then cancelled it with one refund. Compose runs the migrations first, so today it cannot happen by itself.
 - **Attack:** This is an accident, not an attack. A new version goes live before its migration, and everybody who cancels in that time loses their money without any error.
 - **Suggested fix:** Let the server and the worker check at the start that the newest migration they need has been applied, and stop if not. A query that finds cancelled bookings with a payment and no refund belongs into the regular checks.
+- **Re-tested:** 2026-12-29, fifteenth audit, fixed. On tables up to 0008, up to 0010 and on an empty database, server and worker stopped within 0.4 s with exit code 1 and named the missing migration. The server never listened. One migration more than needed is fine.
+  If the database comes up after the server, the check follows within about a second: with old tables, the server stopped after 0.3 s, and had answered 9 requests to `/health` by then. Both users can read only the names in `migrations`.
+
+### SEC-040: on a train with many stops, short journeys stop the end of holds in one class
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `src/jobs.ts` lines 4 and 45 to 51, `migrations/0011-shorter-turns.sql`, function `give_to_the_line()`
+- **Evidence:** One berth that was held for the whole trip can serve a short journey between every two stops. On a train with 40 stops, one round of 72 holds has to give out 2,808 berths, and that takes more than the 2 s that a statement may take. All
+  tries failed, nothing was saved, and the next try takes the same holds. On empty tables, with two processors, 72 overdue holds took 0.4 to 0.5 s with 10 stops, 1.0 to 1.5 s with 20, and 1.9 to 2.0 s with 30. With 40 and 60 stops, every try failed. With other
+  work on the laptop, 20 and 30 stops failed too. Other classes and trains go on. The demo train has 4 stops.
+- **Attack:** A script holds all berths of a class for the whole trip, and joins its line with 2,808 short journeys, which takes less than half a minute. When the holds are over, no unpaid berth of that class is ever free again.
+- **Suggested fix:** After a round that fails, try half as many holds the next time, down to one. With 40 stops, 10 holds a round worked (at most 1.5 s), and so did one. With 100 stops, 10 failed, and one hold a round worked except for one try of 16.
+  The limits per user and per line (SEC-018) make it harder as well.
+- **Re-tested:** not yet
+
+### SEC-041: beside many classes that fail, one that failed once waits too long
+
+- **Severity:** Low
+- **Status:** open
+- **Location:** `src/jobs.ts` line 42
+- **Evidence:** Classes that have failed are tried in the order of their oldest deadline. Each failure takes 2 s, and each class comes back after a minute at the latest. So about 30 failing classes fill the whole minute. While `booking_app` kept the turns of 40
+  classes, a class that had failed only once had not ended its holds after 88 s. With 20 it took 2 s. A class that has never failed took less than a second in both cases, but when the failing ones are new as well, each of them first costs 2 s.
+- **Attack:** Someone who can run SQL as the server keeps the turns of 40 classes, or uses SEC-040 on 40 classes. Then a class that once had bad luck keeps its unpaid berths blocked, although nothing is wrong with it any more.
+- **Suggested fix:** Among classes that have failed, take the one whose last try is the longest ago, not the one with the oldest deadline. Then each of them gets its turn. Not tested.
 - **Re-tested:** not yet
 
 <!-- Format for each finding:

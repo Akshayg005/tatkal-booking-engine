@@ -55,3 +55,8 @@ metadata:
 - To fill thousands of rows quickly, insert as the owner with `SET LOCAL session_replication_role=replica`, then ANALYZE. Measure as the real users.
 - Check both orders of an upgrade: old server on new tables, and new server on old tables. Frozen copies of two commits are enough.
 - For the whole Compose setup: `docker compose -p <own name>` with an override file that uses `ports: !override [...]` and another image name.
+- expireHolds() picks the oldest overdue class of the whole database. Empty the tables before each measurement, or leftovers of an earlier script are measured.
+  Sign of it: the time limit is hit while the database is idle.
+- Measure promotions with many stops too: the number of short journeys per freed berth counts, not the length of the line.
+- `createdb -T` does not copy the rights on the database, so temporary tables are allowed again in the copy. Do not report that.
+- Never run the load and a stand-in server in the same process: the stand-in gets slow, and the program under test looks broken.

@@ -27,9 +27,10 @@
 - Gate 3, built so far: holds with a price and a deadline, payments that confirm them or are marked for a refund, the worker that ends
   overdue holds, pays refunds back and tells passengers, the simulated outside world, and the waitlist. All of them start with the one command.
   `npm run chaos` kills servers, workers and PostgreSQL during all of this, and the data was right afterwards.
-  The length of a line no longer matters for freeing a berth, and a class whose holds cannot be ended no longer holds up the other trains.
+  The length of a line no longer matters for freeing a berth. Holds of many trains that are over at the same moment are ended together, and a class whose holds cannot be ended, or
+  only slowly, does not hold up the other trains (SEC-035, SEC-040, SEC-041).
   The server and the worker refuse to run on tables that are older than their version, and the server and the simulated provider answer only under their own names.
-  Next: whatever the security audit and the adversary find in the latest changes. The demos are ready.
+  The security audit and the adversary have finished with it. The fixes for SEC-040 and SEC-041 still need their re-test. The demos are ready.
 - Gate 4, built so far: database connections of their own for sales, other requests of buyers, payments and `/health` (SEC-003), `503` with `busy` instead of an error 500 when
   none is free, and a sale that is stuck no longer holds up other buyers.
   Next: the load tool, a rush without a waiting room, the waiting room, and then only what the profile shows.

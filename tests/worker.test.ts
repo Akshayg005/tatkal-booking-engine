@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
 import { book, cancelBooking, findBooking, type Booking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
-import { doJob, expireHolds, takeJob, type Log, type Resting } from '../src/jobs.ts';
+import { doJob, expireHolds, Resting, takeJob, type Log } from '../src/jobs.ts';
 import { isSigned } from '../src/payment-signature.ts';
 import { recordPayment } from '../src/payments.ts';
 import { repeat } from '../src/repeat.ts';
@@ -107,8 +107,7 @@ test('the worker ends only holds that are over, and then the berth is free', asy
 
 test('many holds that are over at once are ended a hundred at a time', async (t) => {
   const { pool, worker, train } = await setUp(t, 101);
-  await pool.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
-    SELECT $1, r.id, b.id, 0, 1, 'Asha', gen_random_uuid(), 'held', now() FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
+  await holdBerths(pool, train);
   assert.deepEqual(await expireHolds(worker), { ended: 100, more: true });
   assert.deepEqual(await expireHolds(worker), { ended: 1, more: true });
 });
@@ -166,6 +165,27 @@ test('messages and a refund arrive with what the other program needs, and are no
   assert.deepEqual(lines, []);
 });
 
+/** Holds every berth of a train with one part, until now. */
+async function holdBerths(pool: Pool, train: string): Promise<void> {
+  await pool.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+    SELECT $1, r.id, b.id, 0, 1, 'Asha', gen_random_uuid(), 'held', now() FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
+}
+
+/** The name of a train's only class in Resting. */
+async function lineOf(pool: Pool, train: string): Promise<string> {
+  const { rows: [run] } = await pool.query<{ id: number }>('SELECT id FROM runs WHERE train_number = $1', [train]);
+  return `${run?.id} SL`;
+}
+
+/** Lets the rests pass, tries again, and returns for how many seconds the class rests now. */
+async function nextRest(worker: Pool, resting: Resting): Promise<number> {
+  for (const each of resting.values()) each.until = 0;
+  const start = performance.now();
+  assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: true });
+  assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: false }); // It is not even looked at.
+  return Math.round(([...resting.values()][0]?.until ?? 0) - start) / 1_000;
+}
+
 test('I2: classes whose holds cannot be ended never hold up the other trains, and are ended once that is possible again', async (t) => {
   const { pool, train, hold } = await setUp(t);
   const others = [await addTrain({ stations: ['A', 'B'], berths: 1 }, DATABASE), await addTrain({ stations: ['A', 'B'], berths: 1 }, DATABASE)];
@@ -194,7 +214,7 @@ test('I2: classes whose holds cannot be ended never hold up the other trains, an
 test('a class whose holds were ended by somebody else is as good as new after its rest', async (t) => {
   const { worker, hold } = await setUp(t);
   const { id } = await hold(0);
-  const resting: Resting = new Map();
+  const resting = new Resting();
   await asOwner(async (rival) => {
     await rival.query('BEGIN');
     await rival.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [id]);
@@ -210,28 +230,124 @@ test('a class whose holds were ended by somebody else is as good as new after it
 });
 
 test('a class that keeps failing rests longer and longer, up to a minute, and is as good as new once it works', async (t) => {
-  const { worker, hold } = await setUp(t);
-  const { id } = await hold(0);
-  const resting: Resting = new Map();
-  const rests = async () => {
-    for (const each of resting.values()) each.until = 0; // Lets the rest pass.
-    const start = performance.now();
-    assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: true });
-    assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: false }); // It is not even looked at.
-    return Math.round(([...resting.values()][0]?.until ?? 0) - start) / 1_000;
-  };
+  const { worker, train, hold } = await setUp(t);
+  await hold(0);
+  const impatient = createPool(appDatabase(DATABASE, 'booking_worker'), { statement: 100 });
+  t.after(() => impatient.end());
+  const resting = new Resting();
   await asOwner(async (rival) => {
     await rival.query('BEGIN');
-    await rival.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [id]);
+    await rival.query("SELECT take_turn(id, 'SL') FROM runs WHERE train_number = $1", [train]);
+    assert.deepEqual(await expireHolds(impatient, resting), { ended: 0, more: true }); // All classes together. It does not know yet which one it was.
+    assert.equal(resting.size, 0);
     for (const expected of [1, 2, 4, 8, 16, 32, 60, 60]) {
-      const seconds = await rests();
+      const seconds = await nextRest(impatient, resting);
       assert.ok(seconds >= expected && seconds < expected + 1, `${seconds} instead of ${expected}`);
     }
     await rival.query('ROLLBACK');
   }, DATABASE);
   for (const each of resting.values()) each.until = 0;
   assert.deepEqual(await expireHolds(worker, resting), { ended: 1, more: true });
+  assert.deepEqual([...resting.values()].map(({ failures }) => failures), [0]); // Only one hold was tried, so it still looks whether there are more.
+  assert.deepEqual(await expireHolds(worker, resting), { ended: 0, more: false });
   assert.equal(resting.size, 0);
+});
+
+test('a class whose holds somebody else is changing is looked at again after a second, however often that happens', async (t) => {
+  const { worker, hold } = await setUp(t);
+  const { id } = await hold(0);
+  const resting = new Resting();
+  await asOwner(async (rival) => {
+    await rival.query('BEGIN');
+    await rival.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [id]);
+    for (let round = 0; round < 4; round += 1) {
+      const seconds = await nextRest(worker, resting);
+      assert.ok(seconds >= 1 && seconds < 2, `${seconds} in round ${round}`);
+    }
+    await rival.query('ROLLBACK');
+  }, DATABASE);
+});
+
+test('I2: a class that fails costs the others one round, and then many trains are done together again', async (t) => {
+  const { pool, train, hold } = await setUp(t);
+  const impatient = createPool(appDatabase(DATABASE, 'booking_worker'), { statement: 300 });
+  t.after(() => impatient.end());
+  const others = await Promise.all(Array.from({ length: 12 }, () => addTrain({ stations: ['A', 'B'], berths: 2 }, DATABASE)));
+  const holdOnAll = () => Promise.all(others.map((number) =>
+    book(pool, { train: number, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Ravi' }, randomUUID(), { holdSeconds: 0 })));
+  await hold(0);
+  await holdOnAll();
+  const resting = new Resting();
+  const ended: number[] = [];
+  await asOwner(async (rival) => {
+    await rival.query('BEGIN');
+    await rival.query("SELECT take_turn(id, 'SL') FROM runs WHERE train_number = $1", [train]);
+    for (let more = true; more;) {
+      const round = await expireHolds(impatient, resting);
+      ended.push(round.ended);
+      more = round.more;
+    }
+    // One failure of all together, one of the class by itself, one round for each other train, and one that finds nothing left.
+    assert.deepEqual(ended.filter((each) => each > 0), others.map(() => 1), JSON.stringify(ended));
+    assert.equal(ended.length, others.length + 3, JSON.stringify(ended));
+    assert.ok(resting.oneByOneUntil < performance.now() + 1_000); // The one that failed is found, so this is soon over.
+    await holdOnAll();
+    resting.oneByOneUntil = 0; // Lets the time pass.
+    for (const each of resting.values()) each.until = 0; // Also its rest is over, and it must not spoil the round of the others.
+    assert.deepEqual(await expireHolds(impatient, resting), { ended: others.length, more: true });
+    await rival.query('ROLLBACK');
+  }, DATABASE);
+});
+
+test('I2: holds of a class that take too long together are ended in smaller steps', async (t) => {
+  const { pool, worker, train } = await setUp(t, 24);
+  await holdBerths(pool, train);
+  // Stands for a train with many stops, where one berth can serve many short journeys: every hold takes a tenth of a second.
+  await asOwner((owner) => owner.query(`
+    CREATE FUNCTION test_slow() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN PERFORM pg_sleep(0.1); RETURN NEW; END';
+    CREATE TRIGGER test_slow BEFORE UPDATE ON bookings FOR EACH ROW EXECUTE FUNCTION test_slow()`), DATABASE);
+  try {
+    const resting = new Resting();
+    resting.oneByOneUntil = Infinity;
+    const ended: number[] = [];
+    for (let more = true; more;) {
+      for (const each of resting.values()) each.until = 0; // Lets the rests pass.
+      const round = await expireHolds(worker, resting);
+      ended.push(round.ended);
+      more = round.more;
+    }
+    assert.deepEqual(ended, [0, 0, 6, 6, 6, 6, 0]); // 100 and 25 at once take longer than two seconds. After that it stays with what works.
+    assert.equal(resting.size, 0);
+  } finally {
+    await asOwner((owner) => owner.query('DROP FUNCTION test_slow CASCADE'), DATABASE);
+  }
+});
+
+test('a class that was blocked for a long time is soon done with many holds at once again', async (t) => {
+  const { pool, worker, train } = await setUp(t, 101);
+  await holdBerths(pool, train);
+  const resting = new Resting([[await lineOf(pool, train), { failures: 9, until: 0, atOnce: 1 }]]);
+  const ended: number[] = [];
+  for (let more = true; more;) {
+    const round = await expireHolds(worker, resting);
+    ended.push(round.ended);
+    more = round.more;
+  }
+  assert.deepEqual(ended, [1, 4, 16, 64, 16, 0]);
+});
+
+test('among classes that have failed, the one that should have had its turn the longest ago is first', async (t) => {
+  const { pool, worker, train, hold } = await setUp(t);
+  const other = await addTrain({ stations: ['A', 'B'], berths: 1 }, DATABASE);
+  await hold(0); // Over for longer than the next one.
+  await holdBerths(pool, other);
+  const now = performance.now();
+  const resting = new Resting([
+    [await lineOf(pool, train), { failures: 7, until: now - 1_000, atOnce: 1 }], [await lineOf(pool, other), { failures: 1, until: now - 20_000, atOnce: 25 }],
+  ]);
+  assert.deepEqual(await expireHolds(worker, resting), { ended: 1, more: true });
+  const { rows } = await pool.query("SELECT train_number FROM bookings WHERE status = 'expired'");
+  assert.deepEqual(rows, [{ train_number: other }]);
 });
 
 test('I4: whoever gets a berth from the waitlist is told until when to pay for it', async (t) => {
