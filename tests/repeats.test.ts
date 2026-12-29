@@ -107,14 +107,14 @@ test('I3: the database refuses a second booking with the same key, or one withou
   const key = randomUUID();
   await asOwner(async (owner) => {
     const insert = (berth: number) => owner.query(`
-      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
-      SELECT $1, r.id, b.id, 0, 1, 'Asha', $3 FROM runs r JOIN berths b USING (train_number)
+      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
+      SELECT $1, r.id, b.id, 0, 1, 'Asha', $3, 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number)
       WHERE train_number = $1 AND b.number = $2`, [train, berth, key]);
     await insert(1);
     await assert.rejects(insert(2), /one_booking_per_key/);
     await assert.rejects(owner.query(`
-      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name)
-      SELECT $1, r.id, b.id, 1, 2, 'Asha' FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]),
+      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, status, hold_expires_at, fare_paise)
+      SELECT $1, r.id, b.id, 1, 2, 'Asha', 'held', now(), 1 FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]),
     /idempotency_key/);
   });
 });

@@ -18,8 +18,8 @@ async function setUp(t: TestContext) {
   });
   const cancel = (id: string) => app.inject({ method: 'POST', url: `/bookings/${id}/cancel` });
   const sellAll = (rival: Client) => rival.query(`
-    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
-    SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid() FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
+    SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number) WHERE train_number = $1`, [train]);
   const saved = async () => (await asOwner((owner) => owner.query<{ id: string; name: string; from: number; to: number }>(`
     SELECT id, passenger_name AS name, from_stop AS "from", to_stop AS "to"
     FROM bookings WHERE train_number = $1 AND cancelled_at IS NULL`, [train]))).rows;
@@ -72,7 +72,7 @@ test('a buyer who waited for a sale that was cancelled at once gets the berth', 
   const { train, buy, sellAll } = await setUp(t);
   const [answer] = await asOwner(async (rival) => {
     const waiting = await makeWait(rival, () => sellAll(rival), () => [buy('BC')]);
-    await rival.query('UPDATE bookings SET cancelled_at = now() WHERE train_number = $1', [train]);
+    await rival.query("UPDATE bookings SET status = 'cancelled', cancelled_at = now() WHERE train_number = $1", [train]);
     await rival.query('COMMIT');
     return waiting.answers;
   });
@@ -88,7 +88,7 @@ for (const end of ['COMMIT', 'ROLLBACK']) {
 
     const { answers, first } = await asOwner(async (rival) => {
       const waiting = await makeWait(rival,
-        () => rival.query("UPDATE bookings SET cancelled_at = '2030-01-01T00:00:00Z' WHERE id = $1", [id]),
+        () => rival.query("UPDATE bookings SET status = 'cancelled', cancelled_at = '2030-01-01T00:00:00Z' WHERE id = $1", [id]),
         () => [cancel(id)]);
       const { rows } = await rival.query<{ at: string }>('SELECT cancelled_at::text AS at FROM bookings WHERE id = $1', [id]);
       const second = cancel(id);

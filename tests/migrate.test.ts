@@ -92,7 +92,7 @@ test('a cancelled booking stays cancelled, even if our code asks otherwise', asy
   assert.ok(typeof booking === 'object');
   await cancelBooking(pool, booking.id);
   for (const value of ['NULL', "now() + interval '1 day'"]) {
-    await assert.rejects(pool.query(`UPDATE bookings SET cancelled_at = ${value} WHERE id = $1`, [booking.id]), /stays cancelled/, value);
+    await assert.rejects(pool.query(`UPDATE bookings SET cancelled_at = ${value} WHERE id = $1`, [booking.id]), /cancellation cannot be changed/, value);
   }
 });
 
@@ -104,6 +104,7 @@ test('the server\'s database user cannot change tables, delete bookings or rewri
   for (const sql of [
     'CREATE TABLE mine (n integer)', 'CREATE TEMP TABLE mine (n integer)', 'DROP TABLE bookings', 'DELETE FROM bookings',
     'TRUNCATE bookings', 'UPDATE bookings SET berth_id = 1', "UPDATE bookings SET passenger_name = 'x'",
+    'UPDATE bookings SET hold_expires_at = now()', 'UPDATE bookings SET fare_paise = 1', 'UPDATE fares SET paise_per_part = 1',
     'ALTER TABLE bookings DROP CONSTRAINT no_berth_sold_twice', "INSERT INTO trains VALUES ('12345', 'x')",
     'SELECT * FROM migrations',
   ]) {

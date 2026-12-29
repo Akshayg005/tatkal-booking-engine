@@ -8,6 +8,10 @@ The table under the diagram links each box to its code. Updated at the start of 
 **Gate 2** adds many buyers at the same moment: a buyer who loses a race gets another berth, a request that is sent twice books
 once, and a benchmark compares five ways to handle the race.
 
+**Gate 3, being built,** turns a booking into a hold that must be paid in time. So far there are holds with a price and a deadline.
+Still to come: payments that confirm them, a worker that ends them, and the waitlist. Until then a hold keeps its berth until it is
+cancelled.
+
 ## Components
 
 ```mermaid
@@ -25,8 +29,8 @@ flowchart LR
 | What the log may contain | [logging.ts](../src/logging.ts) |
 | Booking rules and their SQL | [bookings.ts](../src/bookings.ts); the addresses are in [routes/bookings.ts](../src/routes/bookings.ts) |
 | Tables, and the rule that no berth is sold twice | [0001-trains-and-bookings.sql](../migrations/0001-trains-and-bookings.sql) |
-| The rule that a cancelled booking stays cancelled | [0002-cancelled-stays-cancelled.sql](../migrations/0002-cancelled-stays-cancelled.sql) |
 | The rule that one request makes at most one booking | [0003-one-booking-per-key.sql](../migrations/0003-one-booking-per-key.sql) |
+| Prices, and the rule that a hold ends exactly once | [0004-holds.sql](../migrations/0004-holds.sql) |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
 | Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql) |
 | Connections to the database | [db.ts](../src/db.ts) |
@@ -41,18 +45,35 @@ erDiagram
   trains ||--|{ stops : "calls at"
   trains ||--o{ runs : "one per day"
   trains ||--|{ berths : has
+  fares ||--o{ berths : "set the price of"
   runs ||--o{ bookings : "is booked by"
   berths ||--o{ bookings : "is sold in"
 ```
 
 A booking holds a run, a berth and a range of segments. Stops are numbered from 0, so a journey from stop 0 to stop 2 is
-`[0,2)`. For one run and one berth, the ranges of active bookings can never overlap.
+`[0,2)`. For one run and one berth, the ranges of holds and confirmed bookings can never overlap.
+
+The price is the fare of the train and class, times the number of parts between two stops.
+
+### The life of a booking
+
+```mermaid
+stateDiagram-v2
+  [*] --> held : a berth is free
+  held --> confirmed : before the deadline
+  held --> expired : after the deadline
+  held --> cancelled : before the deadline
+  confirmed --> cancelled
+```
+
+A trigger in the database refuses every other step, whichever program asks, and the database's clock decides what is in time. Two steps
+from the same hold wait for each other, so only one of them can happen (I2). Bookings from before Gate 3 count as confirmed.
 
 ## Flows
 
-### Book a berth
+### Hold a berth
 
-Code: [bookings.ts](../src/bookings.ts). Tests: [bookings.test.ts](../tests/bookings.test.ts), [repeats.test.ts](../tests/repeats.test.ts),
+Code: [bookings.ts](../src/bookings.ts). Tests: [bookings.test.ts](../tests/bookings.test.ts), [holds.test.ts](../tests/holds.test.ts), [repeats.test.ts](../tests/repeats.test.ts),
 [invariants.test.ts](../tests/invariants.test.ts) and [races.test.ts](../tests/adversarial/races.test.ts).
 
 ```mermaid
@@ -66,7 +87,7 @@ sequenceDiagram
   D-->>S: run and stop numbers
   Note over S: no such run: 404 no_such_train<br/>wrong stations or direction: 400 no_such_journey
   loop until there is an answer, for up to 1 second
-    S->>D: look for this key, find a free berth, and book it
+    S->>D: look for this key, find a free berth, and hold it
     alt the key already has a booking
       D-->>S: that booking
       S-->>C: 201 with the same booking (422 key_reused if it was for something else)
@@ -77,15 +98,15 @@ sequenceDiagram
       D-->>S: a berth, but no booking (no_berth_sold_twice or one_booking_per_key)
       Note over S: look again, and take a random free berth
     else
-      D-->>S: the booking
-      S-->>C: 201 with coach and berth
+      D-->>S: the hold
+      S-->>C: 201 held, with coach, berth, price and deadline
     end
   end
   Note over S: 1 second is over: 409 just_sold
 ```
 
-Cancelling sets `cancelled_at`. The rule ignores cancelled bookings, so the berth is free at once. Cancelling again changes
-nothing, and the database never lets a cancelled booking come back.
+From the deadline on, every answer calls the hold `expired`, although its berth is free only once the hold has been ended. Cancelling
+frees the berth at once. Cancelling again, or too late, changes nothing.
 
 ### Health check
 

@@ -61,13 +61,14 @@ async function prepare({ way, database }: RaceRecord): Promise<void> {
     await owner.query("INSERT INTO trains VALUES ('10000', 'Bench Express')");
     await owner.query(`INSERT INTO stops SELECT '10000', position - 1, station
       FROM unnest($1::text[]) WITH ORDINALITY AS s (station, position)`, [STATIONS]);
+    await owner.query("INSERT INTO fares VALUES ('10000', 'SL', 15000)");
     await owner.query("INSERT INTO berths (train_number, class, coach, number) SELECT '10000', 'SL', 'S1', n FROM generate_series(1, $1::integer) n", [BERTHS]);
     await owner.query("INSERT INTO runs (train_number, departs_on) SELECT '10000', date '2030-01-01' + n FROM generate_series(0, $1::integer - 1) n", [RUNS]);
     const { setup }: { setup?: string } = strategies[way];
     if (setup) await owner.query(setup);
     if (options['without-rule']) { // Keep an index of the same kind, or every search would read the whole table.
       await owner.query(`ALTER TABLE bookings DROP CONSTRAINT no_berth_sold_twice;
-        CREATE INDEX ON bookings USING gist (run_id, berth_id, segments) WHERE (cancelled_at IS NULL)`);
+        CREATE INDEX ON bookings USING gist (run_id, berth_id, segments) WHERE (status IN ('held', 'confirmed'))`);
     }
     await owner.query('ANALYZE');
   });
@@ -105,7 +106,7 @@ async function playRound(record: RaceRecord): Promise<void> {
   const { way, counts, errors, times } = record;
   const pools = Array.from({ length: SERVERS }, () => createPool(`${OWNER}/${record.database}`));
   // Before the clock starts: finish the disk work of the round before, and open every connection.
-  await pools[0]?.query('CHECKPOINT');
+  await asOwner(record.database, (owner) => owner.query('CHECKPOINT')); // On a busy disk, longer than the pools allow.
   await Promise.all(pools.flatMap((pool) => Array.from({ length: 10 }, () => pool.query('SELECT pg_sleep(0.1)'))));
   const firstBuyer = record.next;
   const start = performance.now();
@@ -117,9 +118,11 @@ async function playRound(record: RaceRecord): Promise<void> {
       record.next += 1;
       const began = performance.now();
       try {
-        const result = await book(pool, wish(n), randomUUID(), (...rest) => {
-          record.tries += 1;
-          return strategies[way].tryOnce(...rest);
+        const result = await book(pool, wish(n), randomUUID(), {
+          tryOnce: (...rest) => {
+            record.tries += 1;
+            return strategies[way].tryOnce(...rest);
+          },
         });
         if (typeof result === 'object') counts.sold += 1;
         else if (result === 'sold_out' || result === 'just_sold') counts[result] += 1;

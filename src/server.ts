@@ -3,7 +3,9 @@ import { readConfig } from './config.ts';
 import { createPool } from './db.ts';
 
 const config = readConfig(process.env);
-const app = buildApp({ pool: createPool(config.databaseUrl), logger: { level: config.logLevel } });
+const app = buildApp({
+  pool: createPool(config.databaseUrl), logger: { level: config.logLevel }, holdSeconds: config.holdSeconds,
+});
 
 async function shutdown(signal: string): Promise<void> {
   app.log.info(`${signal} received, shutting down`);

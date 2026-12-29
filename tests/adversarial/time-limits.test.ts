@@ -23,8 +23,8 @@ async function setUp(t: TestContext) {
   /** Somebody else's sale of berth 1, left unfinished. */
   const beginSale = async (stranger: Client) => {
     await stranger.query('BEGIN');
-    await stranger.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
-      SELECT $1, r.id, b.id, 0, 1, 'Ravi', gen_random_uuid() FROM runs r JOIN berths b USING (train_number)
+    await stranger.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
+      SELECT $1, r.id, b.id, 0, 1, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number)
       WHERE train_number = $1 AND b.number = 1`, [train]);
   };
   return { pool, buy, beginSale };

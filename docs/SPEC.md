@@ -7,16 +7,18 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 - **I1.** No berth is sold twice for overlapping segments.
 - **I2.** A hold either expires or converts to a booking, exactly once.
 - **I3.** One payment confirms at most one booking; a retried request never books twice.
-- **I4.** The waitlist is promoted first-in, first-out.
+- **I4.** The waitlist is promoted first-in, first-out. (What this means when only part of a journey is free is provisional, see
+  [0020](decisions/0020-waitlist-first-who-fits.md).)
 - **I5.** Every number in the README can be reproduced with one command.
 - **I6.** A payment that arrives after its hold has expired is always refunded, and never confirms a booking.
   ([0001](decisions/0001-late-payments-are-refunded.md))
 
 | Invariant | Named tests |
 |---|---|
-| I1, one buyer at a time | In [invariants.test.ts](../tests/invariants.test.ts): "I1: random bookings and cancellations never sell a berth twice" and "I1: the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "I1: a berth is sold again only for segments that do not overlap" |
+| I1, one buyer at a time | In [invariants.test.ts](../tests/invariants.test.ts): "I1, I2: random holds, payments, expiries and cancellations never sell a berth twice, and every hold ends once" and "I1: the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "I1: a berth is sold again only for segments that do not overlap" |
 | I1, buyers at the same moment | In [bookings.test.ts](../tests/bookings.test.ts): "I1: when another sale of the last berth finishes first, the slower buyer hears that it is sold out". In [races.test.ts](../tests/adversarial/races.test.ts): "I1: bookings racing with repeated cancellations never sell a berth twice, and every answer is true". In [waiting-buyers.test.ts](../tests/adversarial/waiting-buyers.test.ts): "I1: when a sale is undone, the buyers who waited for it share the berth, and every answer is true". `npm run bench` adds heavier races |
-| I2, I4, I6 | None yet. Holds, the waitlist and payments arrive in Gate 3 |
+| I2 | All tests in [holds.test.ts](../tests/holds.test.ts) whose name starts with "I2", and the random test above. They change the hold directly in the database, because payments and the worker are still being built |
+| I4, I6 | None yet. The waitlist and payments are still to come in Gate 3 |
 | I3, retried requests | All tests in [repeats.test.ts](../tests/repeats.test.ts) and [adversarial/repeats.test.ts](../tests/adversarial/repeats.test.ts) whose name starts with "I3" |
 | I3, payments | None yet. Payments arrive in Gate 3 |
 | I5 | None yet. The README has no measured numbers |
@@ -42,5 +44,5 @@ The load tool, the server and the database share it. All load is simulated, and 
 
 ## Not decided yet
 
-- How long a hold lasts (Gate 3).
+- How long a hold lasts. Provisionally five minutes ([0016](decisions/0016-holds-with-a-deadline.md)).
 - Whether a journey that has already started can still be booked or cancelled. Today the service does not check.

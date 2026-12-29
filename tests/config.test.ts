@@ -6,7 +6,7 @@ const DATABASE_URL = 'postgres://user:secret-password@db/booking';
 
 test('config has safe defaults', () => {
   assert.deepEqual(readConfig({ DATABASE_URL }), {
-    databaseUrl: DATABASE_URL, host: '127.0.0.1', port: 3000, logLevel: 'info',
+    databaseUrl: DATABASE_URL, host: '127.0.0.1', port: 3000, logLevel: 'info', holdSeconds: 300,
   });
 });
 
@@ -17,6 +17,13 @@ test('config refuses to start without a database address', () => {
 test('config refuses a port that is not a whole number from 1 to 65535', () => {
   for (const PORT of ['', 'abc', '0', '65536', '30.5', '3000x']) {
     assert.throws(() => readConfig({ DATABASE_URL, PORT }), /PORT/, `PORT "${PORT}"`);
+  }
+});
+
+test('config refuses a time to pay that is not from a second to an hour', () => {
+  assert.equal(readConfig({ DATABASE_URL, HOLD_SECONDS: '60' }).holdSeconds, 60);
+  for (const HOLD_SECONDS of ['', '0', '-5', '1.5', '3601', '5 minutes']) {
+    assert.throws(() => readConfig({ DATABASE_URL, HOLD_SECONDS }), /HOLD_SECONDS/, `HOLD_SECONDS "${HOLD_SECONDS}"`);
   }
 });
 

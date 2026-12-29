@@ -29,11 +29,12 @@ const cancel = (app: FastifyInstance, id: string) => app.inject({ method: 'POST'
 test('a booking gets a berth, and can be read again without the passenger\'s name', async (t) => {
   const { app, train, book } = await setUp(t, 1);
   const booking = await book('A', 'C');
-  const { id, ...rest } = booking;
+  const { id, holdExpiresAt, ...rest } = booking;
   assert.match(id, /^[0-9a-f-]{36}$/);
   assert.deepEqual(rest, {
-    status: 'confirmed', train, date: DATE, from: 'A', to: 'C', class: 'SL', coach: 'S1', berth: 1,
+    status: 'held', train, date: DATE, from: 'A', to: 'C', class: 'SL', coach: 'S1', berth: 1, farePaise: 30_000,
   });
+  assert.ok(Date.parse(holdExpiresAt ?? '') > Date.now());
   const read = await app.inject({ method: 'GET', url: `/bookings/${id}` });
   assert.equal(read.statusCode, 200);
   assert.deepEqual(read.json(), booking);
@@ -69,7 +70,7 @@ test('cancelling frees the berth, and cancelling twice changes nothing', async (
   }
   const next = await book('A', 'D');
   await cancel(app, id); // A late repeat must not touch the new passenger's booking.
-  assert.equal((await app.inject({ method: 'GET', url: `/bookings/${next.id}` })).json<Booking>().status, 'confirmed');
+  assert.equal((await app.inject({ method: 'GET', url: `/bookings/${next.id}` })).json<Booking>().status, 'held');
 });
 
 test('a day on which the train does not run is refused', async (t) => {
@@ -123,8 +124,8 @@ async function bookBehindAnother(t: TestContext, end: 'COMMIT' | 'ROLLBACK', { b
   return asOwner(async (other) => {
     const { rows } = await other.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
     await other.query('BEGIN');
-    await other.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
-      SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid() FROM runs r JOIN berths b USING (train_number)
+    await other.query(`INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
+      SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number)
       WHERE train_number = $1 AND b.number = 1`, [train]);
 
     // Our server cannot see the unfinished sale, so it picks the same berth, and PostgreSQL makes it wait.

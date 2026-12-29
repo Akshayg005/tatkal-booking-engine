@@ -14,6 +14,7 @@ export async function addTrain(
     await owner.query(`INSERT INTO stops SELECT $1, position - 1, station
       FROM unnest($2::text[]) WITH ORDINALITY AS s (station, position)`, [number, stations]);
     await owner.query('INSERT INTO runs (train_number, departs_on) VALUES ($1, $2)', [number, DATE]);
+    await owner.query("INSERT INTO fares SELECT $1, class, 15000 FROM unnest('{SL,3A,2A,1A}'::text[]) AS class", [number]);
     await owner.query(`INSERT INTO berths (train_number, class, coach, number)
       SELECT $1, 'SL', 'S1', n FROM generate_series(1, $2::integer) AS n`, [number, berths]);
     return number;

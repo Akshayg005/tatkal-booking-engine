@@ -35,8 +35,8 @@ async function setUp(t: TestContext, berths: number, pool: Pool = createPool(DAT
 async function beginSale(stranger: Client, train: string): Promise<void> {
   await stranger.query('BEGIN');
   const { rowCount } = await stranger.query(`
-    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
-    SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid() FROM runs r JOIN berths b USING (train_number)
+    INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
+    SELECT $1, r.id, b.id, 0, 3, 'Ravi', gen_random_uuid(), 'held', now() + interval '5 minutes', 1 FROM runs r JOIN berths b USING (train_number)
     WHERE train_number = $1 AND NOT EXISTS (SELECT FROM bookings k WHERE k.berth_id = b.id AND k.cancelled_at IS NULL)
     ORDER BY b.number LIMIT 1`, [train]);
   assert.equal(rowCount, 1);

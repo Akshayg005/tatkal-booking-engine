@@ -11,9 +11,10 @@ import { addHealthRoute } from './routes/health.ts';
 interface AppOptions {
   pool: Pool; // Must be unused so far. The app closes it when the app closes.
   logger: false | Pick<FastifyLoggerOptions, 'level' | 'stream'>;
+  holdSeconds?: number;
 }
 
-export function buildApp({ pool, logger }: AppOptions): FastifyInstance {
+export function buildApp({ pool, logger, holdSeconds }: AppOptions): FastifyInstance {
   const app = fastify({
     logger: logger && { ...logger, serializers: logSerializers },
     // Time to receive a whole request, and its headers. Node checks these once per interval.
@@ -35,7 +36,7 @@ export function buildApp({ pool, logger }: AppOptions): FastifyInstance {
   surviveLostConnections(app, pool);
   closeCleanly(app, pool);
   addHealthRoute(app, pool);
-  addBookingRoutes(app, pool);
+  addBookingRoutes(app, pool, holdSeconds);
   return app;
 }
 

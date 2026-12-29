@@ -3,9 +3,9 @@
 A backend for the Tatkal rush, when far more people than berths arrive at the same moment.
 Built with Node.js, TypeScript and PostgreSQL.
 
-**Status: Gate 2 of 7.** Buyers can book a berth for part of a journey at the same moment, repeat a request safely, read the booking
-and cancel it.
-Holds, payments, the waitlist and sign-in come later. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
+**Status: Gate 3 of 7, being built.** Buyers can hold a berth for part of a journey at the same moment, repeat a request safely, read the
+booking and cancel it. Paying for a hold, and freeing a berth that nobody paid for, are the next steps.
+The waitlist and sign-in come later. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
 simulated, on one laptop that also runs the server and the database.
 
 ## Start it
@@ -40,7 +40,9 @@ curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
   -d '{"train":"99001","date":"2030-01-01","class":"SL","from":"NDLS","to":"PRYJ","passengerName":"Asha"}'
 ```
 
-The answer holds the coach, the berth and an `id`. On a fresh start, the berth is S1-1.
+The answer holds the coach, the berth, the price in paise and an `id`. On a fresh start, the berth is S1-1. Its status is `held`: the
+berth is Asha's until `holdExpiresAt`, five minutes later. Nothing can confirm a hold yet, and until the next steps are built its berth
+stays blocked after the deadline. Cancel it before then to free the berth.
 
 The `idempotency-key` is a random UUID that the client makes for each booking it wants, and keeps secret. The keys on this page are
 only examples. Send exactly the same request again: you get the same booking, not a second one. To try again, for
@@ -74,7 +76,7 @@ You also need [Node.js](https://nodejs.org/en/download) 24.24 or a later 24.x ve
 |---|---|
 | `npm ci` | Installs the exact pinned packages |
 | `npm test` | Starts the database if needed, then runs the tests in separate databases. The database keeps running afterwards |
-| `npm run test:invariants -- 5000` | Tries 5,000 random sequences of bookings and cancellations, and looks for a berth sold twice |
+| `npm run test:invariants -- 5000` | Tries 5,000 random sequences of holds, payments, expiries and cancellations, and looks for a berth sold twice |
 | `npm run bench` | Compares five ways to handle buyers who race for the same berths. Takes about 6 minutes |
 | `npm run lint` | Looks for common mistakes, such as a forgotten `await` |
 | `npm run typecheck` | Checks the types |

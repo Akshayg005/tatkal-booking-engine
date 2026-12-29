@@ -25,7 +25,8 @@ safety run, the reviews and the sign-off. Gates 0 and 1 are signed off.
 - Safety run: no berth sold twice in a million tries for each of the five ways. Many of those tries only found "sold out", so more are
   running until each way has gone for a berth a million times. Then complete table 2 in BENCHMARKS.md.
 - adversary and security-auditor look at the fixes once more. reviewer and docs-scout are done.
-- Gate 3 may start meanwhile with the provisional records 0016 to 0020. Akshay accepts or changes each one, and the code follows.
+- Gate 3 is being built meanwhile with the provisional records 0016 to 0020. Akshay accepts or changes each one, and the code follows.
+  Built so far: holds with a price and a deadline. Next: payments, the worker, the simulated outside world, the waitlist, the chaos run.
 - Gate 2 sign-off by Akshay.
 
 ## To settle in later gates
@@ -45,7 +46,7 @@ safety run, the reviews and the sign-off. Gates 0 and 1 are signed off.
   Repeating with the same key is safe (SEC-013). The test exists, as a "todo".
 - **Gate 4, overload:** when all 10 database connections stay busy for 2 seconds, the requests that are waiting get a 500. They should
   get a clear "busy, try again".
-- **Gate 4, limits per user (SEC-018):** one client can take every berth on a train.
+- **Gate 4, limits per user (SEC-018):** one client can take every berth on a train. Holds make this worse, because they cost nothing.
 - **Gate 6, sign-in (SEC-017):** anyone who has a booking's id can read and cancel it.
 - **Before deploying:** the database passwords are public in compose.yaml (SEC-020), and nothing decides yet how long passengers' names
   are kept (SEC-018).

@@ -1,6 +1,7 @@
 import type { ClientBase, Pool } from 'pg';
 
 const RETRY_FOR = 1000; // Milliseconds. No new try starts later than this.
+export const HOLD_SECONDS = 300; // How long a buyer has to pay, unless the settings say otherwise (0016).
 
 export interface NewBooking {
   train: string;
@@ -14,7 +15,7 @@ export interface NewBooking {
 /** What the outside world may know about a booking. It leaves out the passenger's name. */
 export interface Booking {
   id: string;
-  status: 'confirmed' | 'cancelled';
+  status: 'held' | 'confirmed' | 'cancelled' | 'expired';
   train: string;
   date: string;
   from: string;
@@ -22,16 +23,22 @@ export interface Booking {
   class: string;
   coach: string;
   berth: number;
+  /** What the whole journey costs. Only bookings from before Gate 3 have no price. */
+  farePaise?: number;
+  /** The hold ends at this moment unless it is paid by then. Only a hold has it. */
+  holdExpiresAt?: string;
 }
 
 export type BookingRefusal = 'no_such_train' | 'no_such_journey' | 'sold_out' | 'just_sold' | 'key_reused';
 
 // Dates leave PostgreSQL as text, because pg would turn them into a moment in the server's own time zone.
-// The query around it must define a part named "booking" first.
+// The query around it must define a part named "booking" first. A hold is over at its deadline, even if nobody has ended it yet.
 const DESCRIBE_BOOKING = `
-  SELECT k.id, CASE WHEN k.cancelled_at IS NULL THEN 'confirmed' ELSE 'cancelled' END AS status,
+  SELECT k.id, CASE WHEN k.status = 'held' AND k.hold_expires_at <= now() THEN 'expired' ELSE k.status END AS status,
     k.train_number AS train, to_char(r.departs_on, 'YYYY-MM-DD') AS date,
-    f.station AS "from", t.station AS "to", b.class, b.coach, b.number AS berth
+    f.station AS "from", t.station AS "to", b.class, b.coach, b.number AS berth,
+    k.fare_paise AS "farePaise", CASE WHEN k.status = 'held' AND k.hold_expires_at > now()
+      THEN to_char(k.hold_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "holdExpiresAt"
   FROM booking k
   JOIN runs r ON r.id = k.run_id
   JOIN berths b ON b.id = k.berth_id
@@ -39,30 +46,31 @@ const DESCRIBE_BOOKING = `
   JOIN stops t ON t.train_number = k.train_number AND t.position = k.to_stop`;
 
 /**
- * Books a berth that is free for the whole journey: the first one, or a random one after losing a race for it (0014).
+ * Holds a berth that is free for the whole journey: the first one, or a random one after losing a race for it (0014).
+ * The buyer now has holdSeconds to pay.
  * A key that already has a booking gives that booking again, so sending a request twice never books twice (I3).
  * Only the benchmark passes tryOnce, to compare other ways to handle the race.
  */
 export async function book(
-  pool: Pool, wanted: NewBooking, key: string, tryOnce = tryToBook,
+  pool: Pool, wanted: NewBooking, key: string, { holdSeconds = HOLD_SECONDS, tryOnce = tryToBook } = {},
 ): Promise<Booking | BookingRefusal> {
   const journey = await findJourney(pool, wanted);
   if (typeof journey === 'string') return journey;
   const deadline = performance.now() + RETRY_FOR; // Only now, because findJourney may have waited for a free connection.
-  let result = await tryOnce(pool, journey, wanted, key, 'first');
+  let result = await tryOnce(pool, journey, wanted, key, 'first', holdSeconds);
   while (result === 'just_sold' && performance.now() < deadline) {
-    result = await tryOnce(pool, journey, wanted, key, 'random');
+    result = await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
   }
   // The faster buyer may have been a copy of this very request. Then this last try finds its booking, and books nothing.
-  if (result === 'just_sold' && await hasBooking(pool, key)) result = await tryOnce(pool, journey, wanted, key, 'random');
+  if (result === 'just_sold' && await hasBooking(pool, key)) result = await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
   return result;
 }
 
 /** One look and one try. "just_sold" means that a berth was free when we looked, but not when we booked. */
 export async function tryToBook(
-  database: Pool | ClientBase, journey: Journey, wanted: NewBooking, key: string, choice: 'first' | 'random',
+  database: Pool | ClientBase, journey: Journey, wanted: NewBooking, key: string, choice: 'first' | 'random', holdSeconds: number,
 ): Promise<Booking | BookingRefusal> {
-  const { rows } = await database.query<Booking & { id: string | null; reused: boolean; sawFreeBerth: boolean }>(`
+  const { rows } = await database.query<Partial<Row> & { reused: boolean; sawFreeBerth: boolean }>(`
     WITH earlier AS (
       SELECT * FROM bookings WHERE idempotency_key = $7
     ), free AS (
@@ -70,13 +78,15 @@ export async function tryToBook(
       FROM berths b
       WHERE b.train_number = $2 AND b.class = $3 AND NOT EXISTS (
         SELECT FROM bookings k
-        WHERE k.run_id = $1 AND k.berth_id = b.id AND k.segments && int4range($4, $5) AND k.cancelled_at IS NULL
+        WHERE k.run_id = $1 AND k.berth_id = b.id AND k.segments && int4range($4, $5) AND k.status IN ('held', 'confirmed')
       )
       ORDER BY CASE WHEN $8 THEN random() END, b.coach, b.number
       LIMIT 1
     ), new AS (
-      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key)
-      SELECT $2, $1, free.id, $4, $5, $6, $7 FROM free
+      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
+      SELECT $2, $1, free.id, $4, $5, $6, $7, 'held', now() + make_interval(secs => $9),
+        ($5 - $4) * (SELECT paise_per_part FROM fares WHERE train_number = $2 AND class = $3)
+      FROM free
       WHERE NOT EXISTS (SELECT FROM earlier) -- A repeat must not wait for the sale of a berth that it does not need.
       -- Somebody may be taking the same berth, or using the same key, right now. Then PostgreSQL waits for them, and leaves
       -- ours out if theirs was saved: the database has the last word (I1, I3).
@@ -91,12 +101,12 @@ export async function tryToBook(
     ) AS reused
     -- one_row makes sure that there is an answer even if there is no booking to describe.
     FROM (SELECT) one_row LEFT JOIN (${DESCRIBE_BOOKING}) described ON true`,
-  [journey.runId, wanted.train, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName, key, choice === 'random']);
+  [journey.runId, wanted.train, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName, key, choice === 'random', holdSeconds]);
   const [row] = rows;
   if (!row) throw new Error('the query always answers with one row');
   const { reused, sawFreeBerth, ...booking } = row;
   if (reused) return 'key_reused';
-  if (booking.id !== null) return booking;
+  if (isFound(booking)) return withoutGaps(booking);
   return sawFreeBerth ? 'just_sold' : 'sold_out';
 }
 
@@ -105,19 +115,32 @@ async function hasBooking(pool: Pool, key: string): Promise<boolean> {
   return rowCount === 1;
 }
 
-export async function findBooking(pool: Pool, id: string): Promise<Booking | undefined> {
-  const { rows } = await pool.query<Booking>(
-    `WITH booking AS (SELECT * FROM bookings WHERE id = $1) ${DESCRIBE_BOOKING}`, [id]);
-  return rows[0];
+/** A booking as PostgreSQL describes it, where a missing value is null. */
+type Row = { [Field in keyof Booking]-?: Booking[Field] | null } & { id: string };
+
+function isFound(row: Partial<Row>): row is Row {
+  return typeof row.id === 'string';
 }
 
-/** Frees the berth at once. Cancelling again changes nothing and gives the same answer. */
+/** Leaves out what is missing. Fastify would write a null as 0 or as empty text. */
+function withoutGaps(row: Row): Booking {
+  return Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null)) as unknown as Booking;
+}
+
+export async function findBooking(pool: Pool, id: string): Promise<Booking | undefined> {
+  const { rows } = await pool.query<Row>(
+    `WITH booking AS (SELECT * FROM bookings WHERE id = $1) ${DESCRIBE_BOOKING}`, [id]);
+  return rows[0] && withoutGaps(rows[0]);
+}
+
+/** Frees the berth at once. If the booking has ended already, nothing changes, and the answer says how it ended. */
 export async function cancelBooking(pool: Pool, id: string): Promise<Booking | undefined> {
-  const { rows } = await pool.query<Booking>(`
+  const { rows } = await pool.query<Row>(`
     WITH booking AS (
-      UPDATE bookings SET cancelled_at = coalesce(cancelled_at, now()) WHERE id = $1 RETURNING *
+      UPDATE bookings SET status = 'cancelled', cancelled_at = now()
+      WHERE id = $1 AND (status = 'confirmed' OR status = 'held' AND now() < hold_expires_at) RETURNING *
     ) ${DESCRIBE_BOOKING}`, [id]);
-  return rows[0];
+  return rows[0] ? withoutGaps(rows[0]) : findBooking(pool, id);
 }
 
 export interface Journey {

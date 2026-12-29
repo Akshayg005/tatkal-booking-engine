@@ -23,17 +23,17 @@ const runLock: Strategy = {
   // which even "sold out" would wait for. EXECUTE makes a new plan every time, as the other ways do.
   setup: `
     CREATE FUNCTION book_in_turn(booking text, run integer, train text, class text, from_stop integer, to_stop integer,
-      passenger text, key uuid, random boolean) RETURNS json LANGUAGE plpgsql AS $$
+      passenger text, key uuid, random boolean, hold_seconds double precision) RETURNS json LANGUAGE plpgsql AS $$
     DECLARE
       answer record;
     BEGIN
       PERFORM pg_advisory_xact_lock(run);
-      EXECUTE booking INTO answer USING run, train, class, from_stop, to_stop, passenger, key, random;
+      EXECUTE booking INTO answer USING run, train, class, from_stop, to_stop, passenger, key, random, hold_seconds;
       RETURN to_json(answer);
     END $$`,
   tryOnce: (database, ...rest) => tryToBook(sendingWith(async (sql, values) => {
     const { rows } = await database.query<{ answer: unknown }>(
-      'SELECT book_in_turn($1, $2, $3, $4, $5, $6, $7, $8, $9) AS answer', [sql, ...values]);
+      'SELECT book_in_turn($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS answer', [sql, ...values]);
     return { rows: rows.map(({ answer }) => answer) };
   }), ...rest),
 };
@@ -61,7 +61,7 @@ const version: Strategy = {
   setup: 'ALTER TABLE runs ADD COLUMN version integer NOT NULL DEFAULT 0',
   // The UPDATE waits for a buyer who is booking right now, and then compares the new number with the one we saw.
   tryOnce: (database, ...rest) => tryToBook(changed(database, [
-    ['FROM free\n', 'FROM free, unchanged\n'],
+    ['      FROM free\n', '      FROM free, unchanged\n'],
     ['), new AS (', `), seen AS MATERIALIZED (
       SELECT version FROM runs WHERE id = $1
     ), unchanged AS (

@@ -40,7 +40,7 @@ const booking = {
   required: ['id', 'status', 'train', 'date', 'from', 'to', 'class', 'coach', 'berth'],
   properties: {
     id: text, status: text, train: text, date: text, from: text, to: text, class: text, coach: text,
-    berth: { type: 'integer' },
+    berth: { type: 'integer' }, farePaise: { type: 'integer' }, holdExpiresAt: text,
   },
 };
 const bookingId = {
@@ -58,11 +58,11 @@ const REFUSALS: Record<BookingRefusal, { status: number; message: string }> = {
   key_reused: { status: 422, message: 'This key was used for a different booking. Use a new key for every booking.' },
 };
 
-export function addBookingRoutes(app: FastifyInstance, pool: Pool): void {
+export function addBookingRoutes(app: FastifyInstance, pool: Pool, holdSeconds?: number): void {
   app.post<{ Body: NewBooking; Headers: { 'idempotency-key': string } }>('/bookings', {
     schema: { querystring: NO_FIELDS, headers, body: newBooking, response: { 201: booking } },
   }, async (request, reply) => {
-    const result = await book(pool, request.body, request.headers['idempotency-key']);
+    const result = await book(pool, request.body, request.headers['idempotency-key'], { holdSeconds });
     if (typeof result !== 'string') return reply.code(201).send(result);
     const { status, message } = REFUSALS[result];
     return reply.code(status).send({ error: result, message });
