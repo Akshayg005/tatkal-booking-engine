@@ -29,6 +29,9 @@ class, could have used it.** New buyers come after everybody who is waiting.
 - **One at a time.** Joining and freeing take turns, with a lock for each train run and class. Otherwise somebody could join just
   after the worker looked at an empty queue, and wait while a berth is free. The lock is a statement of its own, because a statement
   sees only what was saved before it started: the look must start after the wait. Ordinary buyers do not take this lock.
+- **The database does both by itself,** in triggers, so it does not matter whether the server cancels or the worker expires. Giving out the berth runs
+  with the owner's rights: neither `booking_app` nor `booking_worker` may do it, and nobody can call that function directly (0011).
+- **An ordinary buyer can be faster** at a part of the berth that was free all along. Then the promotion looks again for somebody who still fits.
 - **The place in line** is a number, given out under that lock. A clock could give two people the same time.
 - **A promoted person gets a hold,** not a booking, and a message (0018). They have 30 minutes to pay, because they may not be
   looking at their phone. If they do not pay, the berth goes to the next one, and they are out of the line.

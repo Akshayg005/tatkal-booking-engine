@@ -5,7 +5,8 @@ Built with Node.js, TypeScript and PostgreSQL.
 
 **Status: Gate 3 of 7, being built.** Buyers can hold a berth for part of a journey at the same moment, repeat a request safely, read the
 booking and cancel it. A payment confirms the hold. A second program, the worker, frees berths that nobody paid for, pays refunds back and
-tells passengers. The payment provider and the messages are simulated, and no real money moves. The waitlist and sign-in come later. **Do not
+tells passengers. When a train is sold out, buyers can wait in line for a berth. The payment provider and the messages are simulated, and no real money
+moves. Sign-in comes later. **Do not
 deploy it yet:** the passwords in `compose.yaml` are public, and anybody can hold as many berths as they like. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
 simulated, on one laptop that also runs the server and the database.
 
@@ -78,6 +79,14 @@ Use an id to read or cancel a booking:
 curl http://127.0.0.1:3000/bookings/<id>
 curl -X POST http://127.0.0.1:3000/bookings/<id>/cancel
 ```
+
+## When the train is sold out
+
+The answer is then `409 sold_out`. To wait for a berth, add `"waitlist": true` to the request. If a berth is free after all, you get it at once. If not, the
+answer has the status `waiting` and no coach or berth. As soon as a booking on this train is cancelled or runs out, its berth goes to the first in line
+whose whole journey fits. That person gets a message, and has 30 minutes to pay. Whoever cancels while they wait leaves the line.
+
+## Stop it
 
 Stop everything with `docker compose down`. Until then, Docker starts every program again that crashes. Add `--volumes` to delete the bookings as well.
 

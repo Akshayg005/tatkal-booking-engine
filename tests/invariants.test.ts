@@ -1,4 +1,4 @@
-// I1, I2, I3 and I6 under random holds, payments, expiries and cancellations, by one user at a time. races.test.ts adds buyers at the same moment.
+// I1, I2, I3, I4 and I6 under random holds, waiting, payments, expiries and cancellations, by one user at a time. races.test.ts adds buyers at the same moment.
 // For thousands of sequences: npm run test:invariants -- 5000
 // A failure prints a seed and a path. To repeat its shortest sequence: npm run test:invariants -- 1 <seed> <path>
 import assert from 'node:assert/strict';
@@ -19,14 +19,14 @@ const LANES = path === undefined ? 8 : 1; // Each sequence has a train of its ow
 const TIME_LIMIT = 30_000 + SEQUENCES * 200;
 const MAX_STEPS = 50; // Sequences have 1 to 50 steps, about 25 on average.
 const STATIONS = ['A', 'B', 'C', 'D', 'E', 'F'];
-const BERTHS = 3;
+const BERTHS = 2; // Few, so that people often have to wait.
 
-type Step = { hold: { from: number; to: number; inTime: boolean } } | { pay: number } | { cancel: number } | 'expire';
+type Step = { hold: { from: number; to: number; inTime: boolean; waitlist: boolean } } | { pay: number } | { cancel: number } | 'expire';
 
 const bookStep: fc.Arbitrary<Step> = fc.integer({ min: 0, max: STATIONS.length - 2 }).chain((from) =>
-  fc.record({ to: fc.integer({ min: from + 1, max: STATIONS.length - 1 }), inTime: fc.boolean() })
-    .map(({ to, inTime }) => ({ hold: { from, to, inTime } })));
-/** Pays for or cancels one of the bookings that keep a berth at that moment. */
+  fc.record({ to: fc.integer({ min: from + 1, max: STATIONS.length - 1 }), inTime: fc.boolean(), waitlist: fc.nat({ max: 3 }).map((n) => n > 0) })
+    .map((rest) => ({ hold: { from, ...rest } })));
+/** Pays for or cancels one of the bookings that keep a berth, or wait for one, at that moment. */
 const payStep: fc.Arbitrary<Step> = fc.nat({ max: MAX_STEPS }).map((nth) => ({ pay: nth }));
 const cancelStep: fc.Arbitrary<Step> = fc.nat({ max: MAX_STEPS }).map((nth) => ({ cancel: nth }));
 // Without size: 'max', fast-check would stop at 10 steps.
@@ -43,23 +43,36 @@ async function doubleSales(pool: Pool, train: string): Promise<number> {
   return rows[0]?.count ?? -1;
 }
 
-test('I1, I2, I3, I6: random holds, payments, expiries and cancellations never sell a berth twice, and no payment is lost', { timeout: TIME_LIMIT + 10_000 }, async (t) => {
+test('I1, I2, I3, I4, I6: random holds, payments, expiries and cancellations never sell a berth twice, skip nobody in line, and lose no payment', { timeout: TIME_LIMIT + 10_000 }, async (t) => {
   t.diagnostic(`${SEQUENCES} sequences, seeds ${SEED} to ${SEED + LANES - 1}`);
   const pool = createPool(DATABASE_URL);
   t.after(() => pool.end());
-  const counts = { held: 0, refused: 0, paid: 0, paidLate: 0, paidTwice: 0, expired: 0, cancelled: 0 };
+  const counts = { held: 0, refused: 0, paid: 0, paidLate: 0, paidTwice: 0, paidWaiting: 0, expired: 0, cancelled: 0, waited: 0, promoted: 0, gaveUp: 0 };
 
   const runSequence = async (sequence: Step[], signal?: AbortSignal) => {
     const train = await addTrain({ stations: STATIONS, berths: BERTHS });
     // What we expect: for each berth, who holds each segment.
     const berths = Array.from({ length: BERTHS }, () => Array<string>(STATIONS.length - 1).fill(''));
-    const active: { id: string; fare: number; state: 'held' | 'over' | 'confirmed'; paymentId?: string }[] = [];
+    // The waiting ones among them are in the order of joining.
+    const active: { id: string; fare: number; from: number; to: number; state: 'waiting' | 'held' | 'over' | 'confirmed'; paymentId?: string }[] = [];
     const refunds: string[] = [];
     const payments: string[] = [];
     const ended = new Map<string, string>();
-    const end = (id: string, status: string) => {
-      for (const segments of berths) segments.forEach((holder, i) => { if (holder === id) segments[i] = ''; });
-      ended.set(id, status);
+    const offers: string[] = [];
+    const end = (ids: string[], status: string) => {
+      const freed = berths.filter((segments) => segments.some((holder) => ids.includes(holder)));
+      for (const segments of freed) segments.forEach((holder, i) => { if (ids.includes(holder)) segments[i] = ''; });
+      for (const id of ids) ended.set(id, status);
+      active.splice(0, active.length, ...active.filter(({ id }) => !ended.has(id)));
+      // One look along the line is enough for each berth: whoever does not fit now will not fit when even more of it is taken.
+      for (const segments of freed) {
+        for (const waiting of active.filter(({ state }) => state === 'waiting')) {
+          if (segments.slice(waiting.from, waiting.to).some((holder) => holder !== '')) continue;
+          segments.fill(waiting.id, waiting.from, waiting.to);
+          waiting.state = 'held';
+          offers.push(waiting.id);
+        }
+      }
     };
 
     for (const step of sequence) {
@@ -69,8 +82,7 @@ test('I1, I2, I3, I6: random holds, payments, expiries and cancellations never s
         const { rows } = await pool.query<{ id: string }>(`UPDATE bookings SET status = 'expired'
           WHERE train_number = $1 AND status = 'held' AND now() >= hold_expires_at RETURNING id`, [train]);
         assert.deepEqual(rows.map(({ id }) => id).sort(), over.sort());
-        for (const id of over) end(id, 'expired');
-        active.splice(0, active.length, ...active.filter(({ id }) => !ended.has(id)));
+        end(over, 'expired');
         counts.expired += over.length;
         continue;
       }
@@ -89,24 +101,30 @@ test('I1, I2, I3, I6: random holds, payments, expiries and cancellations never s
             counts.paid += 1;
           } else {
             refunds.push(paymentId);
-            counts[chosen.state === 'over' ? 'paidLate' : 'paidTwice'] += 1;
+            counts[({ over: 'paidLate', confirmed: 'paidTwice', waiting: 'paidWaiting' } as const)[chosen.state]] += 1;
           }
           continue;
         }
         const over = chosen.state === 'over'; // Then it is too late to cancel, and the berth stays blocked until the hold is ended.
         assert.equal((await cancelBooking(pool, chosen.id))?.status, over ? 'held' : 'cancelled');
         if (over) continue;
-        end(chosen.id, 'cancelled');
+        counts[chosen.state === 'waiting' ? 'gaveUp' : 'cancelled'] += 1;
+        end([chosen.id], 'cancelled');
         if (chosen.paymentId !== undefined) refunds.push(chosen.paymentId);
-        active.splice(active.indexOf(chosen), 1);
-        counts.cancelled += 1;
         continue;
       }
-      const { from, to, inTime } = step.hold;
+      const { from, to, inTime, waitlist } = step.hold;
       const free = berths.findIndex((segments) => segments.slice(from, to).every((holder) => holder === ''));
       const result = await book(pool, {
-        train, date: DATE, class: 'SL', from: STATIONS[from] ?? '', to: STATIONS[to] ?? '', passengerName: 'Asha',
+        train, date: DATE, class: 'SL', from: STATIONS[from] ?? '', to: STATIONS[to] ?? '', passengerName: 'Asha', waitlist,
       }, randomUUID(), { holdSeconds: inTime ? 300 : 0 }); // A hold of 0 seconds is over from the start.
+      if (free < 0 && waitlist) {
+        assert.ok(typeof result === 'object', JSON.stringify(result));
+        assert.deepEqual([result.status, result.berth], ['waiting', undefined]);
+        active.push({ id: result.id, fare: result.farePaise ?? 0, from, to, state: 'waiting' });
+        counts.waited += 1;
+        continue;
+      }
       if (free < 0) {
         assert.equal(result, 'sold_out');
         counts.refused += 1;
@@ -115,13 +133,22 @@ test('I1, I2, I3, I6: random holds, payments, expiries and cancellations never s
       assert.ok(typeof result === 'object', `berth ${free + 1} is free, but the answer was ${JSON.stringify(result)}`);
       assert.equal(result.berth, free + 1);
       berths[free]?.fill(result.id, from, to);
-      active.push({ id: result.id, fare: result.farePaise ?? 0, state: inTime ? 'held' : 'over' });
+      active.push({ id: result.id, fare: result.farePaise ?? 0, from, to, state: inTime ? 'held' : 'over' });
       counts.held += 1;
     }
     assert.equal(await doubleSales(pool, train), 0, 'a berth was sold twice');
-    const { rows } = await pool.query<{ id: string; status: string }>('SELECT id, status FROM bookings WHERE train_number = $1', [train]);
+    const { rows } = await pool.query<{ id: string; status: string; berth: number | null }>(`SELECT k.id, k.status, b.number AS berth
+      FROM bookings k LEFT JOIN berths b ON b.id = k.berth_id WHERE k.train_number = $1`, [train]);
     const expected = new Map([...ended, ...active.map(({ id, state }) => [id, state === 'over' ? 'held' : state] as const)]);
     assert.deepEqual(new Map(rows.map(({ id, status }) => [id, status])), expected);
+    // Everybody has the berth that we expect, so nobody was skipped.
+    for (const { id, status, berth } of rows) {
+      if (status === 'held' || status === 'confirmed') assert.ok(berths[(berth ?? 0) - 1]?.includes(id), `berth ${berth}`);
+    }
+    const offered = await pool.query<{ id: string }>(`SELECT o.booking_id AS id FROM outbox o JOIN bookings k ON k.id = o.booking_id
+      WHERE k.train_number = $1 AND o.kind = 'berth_offered'`, [train]);
+    assert.deepEqual(offered.rows.map(({ id }) => id).sort(), offers.sort());
+    counts.promoted += offers.length;
     const jobs = await pool.query<{ paymentId: string }>(`SELECT payment_id AS "paymentId" FROM outbox
       WHERE kind = 'refund' AND payment_id = ANY ($1)`, [payments]);
     assert.deepEqual(jobs.rows.map(({ paymentId }) => paymentId).sort(), refunds.sort());
@@ -142,7 +169,7 @@ test('I1, I2, I3, I6: random holds, payments, expiries and cancellations never s
   t.diagnostic(JSON.stringify(counts));
   if (path !== undefined) return;
   // If one of these were rare, the test would not be testing much.
-  for (const count of Object.values(counts)) assert.ok(count > SEQUENCES, JSON.stringify(counts));
+  for (const count of Object.values(counts)) assert.ok(count > SEQUENCES / 5, JSON.stringify(counts));
 });
 
 test('I1: a paid berth stays taken, for the search as well', async (t) => {

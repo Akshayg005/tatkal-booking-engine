@@ -38,7 +38,7 @@ const step = (pool: Pick<Pool, 'query'>, id: string, to: string) => pool.query(`
   UPDATE bookings SET status = $2, payment_id = coalesce(payment_id, (SELECT id FROM paid))
   WHERE id = $1`, [id, to]);
 
-const STATES = ['held', 'confirmed', 'expired', 'cancelled'];
+const STATES = ['waiting', 'held', 'confirmed', 'expired', 'cancelled'];
 for (const [start, before, holdSeconds, allowed] of [
   ['a hold before its deadline', [], LONG, ['held', 'confirmed', 'cancelled']],
   ['a hold after its deadline', [], OVER, ['held', 'expired']],

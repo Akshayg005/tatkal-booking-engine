@@ -15,10 +15,10 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 
 | Invariant | Named tests |
 |---|---|
-| I1, one buyer at a time | In [invariants.test.ts](../tests/invariants.test.ts): "I1, I2, I3, I6: random holds, payments, expiries and cancellations never sell a berth twice, and no payment is lost", "I1: a paid berth stays taken, for the search as well" and "I1: the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "I1: a berth is sold again only for segments that do not overlap" |
+| I1, one buyer at a time | In [invariants.test.ts](../tests/invariants.test.ts): "I1, I2, I3, I4, I6: random holds, payments, expiries and cancellations never sell a berth twice, skip nobody in line, and lose no payment", "I1: a paid berth stays taken, for the search as well" and "I1: the database refuses an overlapping sale even if our code asks for it". In [bookings.test.ts](../tests/bookings.test.ts): "I1: a berth is sold again only for segments that do not overlap" |
 | I1, buyers at the same moment | In [bookings.test.ts](../tests/bookings.test.ts): "I1: when another sale of the last berth finishes first, the slower buyer hears that it is sold out". In [races.test.ts](../tests/adversarial/races.test.ts): "I1: bookings racing with repeated cancellations never sell a berth twice, and every answer is true". In [waiting-buyers.test.ts](../tests/adversarial/waiting-buyers.test.ts): "I1: when a sale is undone, the buyers who waited for it share the berth, and every answer is true". `npm run bench` adds heavier races |
 | I2 | All tests in [holds.test.ts](../tests/holds.test.ts) and [payments.test.ts](../tests/payments.test.ts) whose name starts with "I2", and the random test above. Most of them end overdue holds directly in the database. In [worker.test.ts](../tests/worker.test.ts), "I2, I6: a payment that races with the worker either confirms, or the hold expires and the money goes back" uses the real worker |
-| I4 | None yet. The waitlist is still to come in Gate 3 |
+| I4 (provisional, see [0020](decisions/0020-waitlist-first-who-fits.md)) | All tests in [waitlist.test.ts](../tests/waitlist.test.ts) whose name contains "I4", and the random test above, which compares every promotion with a simple model of the line. In [worker.test.ts](../tests/worker.test.ts): "I4: whoever gets a berth from the waitlist is told until when to pay for it" |
 | I3, retried requests | All tests in [repeats.test.ts](../tests/repeats.test.ts) and [adversarial/repeats.test.ts](../tests/adversarial/repeats.test.ts) whose name starts with "I3" |
 | I3, payments | All tests in [payments.test.ts](../tests/payments.test.ts) whose name starts with "I3", and the random test above |
 | I6 | All tests in [payments.test.ts](../tests/payments.test.ts) with "I6" in their name, and the random test above: every payment is used, or its refund is written down. All tests in [worker.test.ts](../tests/worker.test.ts): a refund that is written down is sent until the provider says yes, and a payment is never both used and refunded |
@@ -45,5 +45,6 @@ The load tool, the server and the database share it. All load is simulated, and 
 
 ## Not decided yet
 
+- What happens to people who are still on the waitlist when the train leaves. Today they stay `waiting`.
 - How long a hold lasts. Provisionally five minutes ([0016](decisions/0016-holds-with-a-deadline.md)).
 - Whether a journey that has already started can still be booked or cancelled. Today the service does not check.

@@ -12,7 +12,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { Pool } from 'pg';
-import { book, cancelBooking, type Booking } from '../src/bookings.ts';
+import { book, cancelBooking, findBooking, type Booking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
 import { doJob, expireHolds, takeJob, type Log } from '../src/jobs.ts';
 import { isSigned } from '../src/payment-signature.ts';
@@ -164,6 +164,21 @@ test('messages and a refund arrive with what the other program needs, and are no
   ]);
   assert.equal(await openJobs(pool), 0);
   assert.deepEqual(lines, []);
+});
+
+test('I4: whoever gets a berth from the waitlist is told until when to pay for it', async (t) => {
+  const { pool, worker, train, hold } = await setUp(t);
+  await hold(0);
+  const waiting = await book(pool, { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Ravi', waitlist: true }, randomUUID());
+  assert.ok(typeof waiting === 'object');
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: false }); // The worker's own step also gives the berth away.
+  const offered = await findBooking(pool, waiting.id);
+  assert.equal(offered?.status, 'held');
+  const { url, received } = await openOutside(t);
+  await sendAll(worker, url);
+  assert.deepEqual(received.map((each) => ({ ...each, eventId: undefined })), [
+    { path: '/passenger-messages', eventId: undefined, kind: 'berth_offered', bookingId: waiting.id, passengerName: 'Ravi', payBefore: offered.holdExpiresAt },
+  ]);
 });
 
 test('a job that is done is not sent again, even if its next try was already due by then', async (t) => {

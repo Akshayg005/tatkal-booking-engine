@@ -33,8 +33,12 @@ A file cannot contain `COMMIT`, which would end that transaction halfway: the ru
   once they are over, and work through the jobs. The right to change a status would cover every step, so a trigger refuses it all others.
   In return `booking_app` can no longer change a job once it is written.
 - **What the database does by itself,** because either user could be taken over: cancelling a paid booking always writes its refund and a message, and a
-  payment is never both used and refunded. The second rule needs PostgreSQL's normal mode (`read committed`), so those two steps are refused in every other.
-  One function, `lock_payment`, runs with the owner's rights, because locking a row needs more than reading it. It does nothing but lock.
+  payment is never both used and refunded. A freed berth goes to the waitlist (0020). These rules look at what others did while they waited, which needs
+  PostgreSQL's normal mode (`read committed`), so these steps are refused in every other. That includes `read uncommitted`, which PostgreSQL treats as the
+  normal one, so refusing it is only strict, not necessary.
+- **Two functions run with the owner's rights.** `lock_payment`, because locking a row needs more than reading it. It does nothing but lock. And
+  `give_to_the_line`, because neither user may give out berths. Inside it, the trigger that limits the worker sees the owner and not the worker. That is
+  safe because it is a trigger function: nobody can call it, and it runs only after a berth was freed.
 - **Separate test databases.** Tests use `booking_test` and `booking_test_races`, so they never touch what the running
   server shows.
 - Migrations run as a separate step before the server starts, so the server never knows the owner's password.

@@ -160,7 +160,7 @@ test('buyers who lose the same berth all get another one, spread over the free b
   const responses = await bookBehindAnother(t, 'COMMIT', { berths: 40, buyers: 8 });
   const berths = responses.map((response) => {
     assert.equal(response.statusCode, 201, response.body);
-    return response.json<Booking>().berth;
+    return response.json<Booking>().berth ?? 0;
   });
   assert.equal(new Set(berths).size, 8);
   // If each of them moved on to the next berth, they would keep meeting there, and end up on berths 2 to 9.

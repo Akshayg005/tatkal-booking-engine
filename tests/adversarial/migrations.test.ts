@@ -151,16 +151,21 @@ test('a service that is already in use can be brought up to date: its bookings, 
     UPDATE outbox SET done_at = now(), attempts = 1 WHERE booking_id = (SELECT booking_id FROM payments WHERE id = 'pay1');
     UPDATE bookings SET status = 'cancelled' WHERE payment_id = 'pay2';
     INSERT INTO outbox (kind, booking_id, payment_id, attempts) SELECT 'refund', booking_id, id, 12 FROM payments WHERE id = 'pay2'`);
-  const everything = async () => (await owner.query<object>(`SELECT (SELECT json_agg(k ORDER BY id) FROM bookings k) AS bookings,
+  const everything = async () => (await owner.query<object>(`SELECT (SELECT json_agg(to_jsonb(k) - '{class,waitlist_number}'::text[] ORDER BY id) FROM bookings k) AS bookings,
     (SELECT json_agg(p ORDER BY id) FROM payments p) AS payments, (SELECT json_agg(o ORDER BY id) FROM outbox o) AS jobs`)).rows;
   const before = await everything();
 
   await migrate(url, PASSWORDS);
-  assert.deepEqual(await everything(), before);
+  const after = await everything();
+  const { rows: added } = await owner.query('SELECT DISTINCT class, waitlist_number FROM bookings');
   await owner.end();
+  assert.deepEqual(after, before);
+  assert.deepEqual(added, [{ class: 'SL', waitlist_number: null }]);
   const worker = createPool(appDatabase(names[0] ?? '', 'booking_worker'));
   const jobs = [await takeJob(worker, 'refund'), await takeJob(worker, 'message'), await takeJob(worker, 'refund'), await takeJob(worker, 'message')];
+  const closed = once(worker, 'remove'); // end() does not wait for its one connection to close, and dropping the database would cut that off with an error.
   await worker.end();
+  await closed;
   assert.deepEqual(jobs.map((job) => job && [job.kind, job.paymentId, job.attempts]), [['refund', 'pay2', 13], ['booking_confirmed', null, 1], undefined, undefined]);
 });
 

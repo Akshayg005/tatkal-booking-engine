@@ -20,6 +20,7 @@ const newBooking = {
     class: { type: 'string', enum: ['SL', '3A', '2A', '1A'] },
     from: station,
     to: station,
+    waitlist: { type: 'boolean' },
     // Starts with a letter, in any script. No line breaks, no broken text (U+FFFD), and nothing invisible (DI) except
     // the two characters that join letters in Indian scripts (U+200C and U+200D).
     passengerName: {
@@ -37,7 +38,7 @@ const headers = {
 const booking = {
   type: 'object',
   additionalProperties: false,
-  required: ['id', 'status', 'train', 'date', 'from', 'to', 'class', 'coach', 'berth'],
+  required: ['id', 'status', 'train', 'date', 'from', 'to', 'class'],
   properties: {
     id: text, status: text, train: text, date: text, from: text, to: text, class: text, coach: text,
     berth: { type: 'integer' }, farePaise: { type: 'integer' }, holdExpiresAt: text,
@@ -53,7 +54,7 @@ const bookingId = {
 const REFUSALS: Record<BookingRefusal, { status: number; message: string }> = {
   no_such_train: { status: 404, message: 'This train does not run on this date.' },
   no_such_journey: { status: 400, message: 'This train does not go from the first station to the second.' },
-  sold_out: { status: 409, message: 'No berth in this class is free for the whole journey. If you ask again, keep the same key.' },
+  sold_out: { status: 409, message: 'No berth in this class is free for the whole journey. If you ask again, keep the same key. To wait for one, add "waitlist": true.' },
   just_sold: { status: 409, message: 'Other buyers were faster. Please send the same request again, with the same key.' },
   key_reused: { status: 422, message: 'This key was used for a different booking. Use a new key for every booking.' },
 };

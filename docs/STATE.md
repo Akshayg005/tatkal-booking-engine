@@ -25,8 +25,8 @@
 ## Next
 
 - Gate 3, built so far: holds with a price and a deadline, payments that confirm them or are marked for a refund, the worker that ends
-  overdue holds, pays refunds back and tells passengers, and the simulated outside world. All of them start with the one command. Next: the
-  waitlist, the chaos run.
+  overdue holds, pays refunds back and tells passengers, the simulated outside world, and the waitlist. All of them start with the one command.
+  Next: the chaos run and the demos.
 - Akshay accepts or changes the records 0016 to 0020, and the code follows. Then the sign-off of Gates 2 and 3.
 
 ## To settle in later gates
@@ -50,7 +50,10 @@
 - **Gate 4 or 5, a payment provider that is down for long:** the worker keeps trying in 4 lanes, and a try without any answer takes 5 seconds. So
   it gets through about 48 refunds a minute, and trying 1,000 of them once takes about 21 minutes. They hold up no messages. Once the provider answers
   again, each refund goes out when its next try is due, at most 5 minutes later. If that is too slow, pause the lanes together.
-- **Gate 4, limits per user (SEC-018):** one client can take every berth on a train. Holds make this worse, because they cost nothing and can be
+- **Waitlist after departure:** nothing checks when a train leaves, so whoever is still in line then stays `waiting`.
+- **Gate 4, the lock of the waitlist:** freeing berths of the same class on the same train takes turns (0020). Measure it when many holds end together,
+  and with a long line. If a buyer's unfinished sale is in the way, cancelling waits for it, and gives up after 2 seconds without having changed anything.
+- **Gate 4, limits per user (SEC-018):** one client can take every berth on a train, or fill its waitlist. Holds make this worse, because they cost nothing and can be
   renewed. It needs a limit on the active holds of each user, here or at sign-in (Gate 6).
 - **Gate 6, sign-in (SEC-017):** anyone who has a booking's id can read and cancel it, even after it was paid.
 - **Before deploying:** the simulated provider confirms any booking for whoever can reach port 4000, so it must not go along. The database

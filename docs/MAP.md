@@ -9,8 +9,7 @@ The table under the diagram links each box to its code. Updated at the start of 
 once, and a benchmark compares five ways to handle the race.
 
 **Gate 3, being built,** turns a booking into a hold that must be paid in time. So far there are holds with a price and a deadline,
-payments that confirm them, a worker that ends overdue holds, pays refunds back and tells passengers, and simulated programs outside. Still to
-come: the waitlist.
+payments that confirm them, a worker that ends overdue holds, pays refunds back and tells passengers, simulated programs outside, and a waitlist.
 
 ## Components
 
@@ -38,7 +37,8 @@ flowchart LR
 | The rule that one request makes at most one booking | [0003-one-booking-per-key.sql](../migrations/0003-one-booking-per-key.sql) |
 | Prices and holds | [0004-holds.sql](../migrations/0004-holds.sql) |
 | Payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql), [0007-unreadable-payments.sql](../migrations/0007-unreadable-payments.sql) |
-| The rules that a hold ends exactly once, and that a payment is never both used and refunded | The newest version is in [0008-worker-user.sql](../migrations/0008-worker-user.sql), with more rules in [0009-cancelling-pays-back.sql](../migrations/0009-cancelling-pays-back.sql): cancelling a paid booking writes its refund, and the worker can only let holds expire |
+| The rules that a hold ends exactly once, and that a payment is never both used and refunded | The newest version of the steps is in [0010-waitlist.sql](../migrations/0010-waitlist.sql), the rule for refunds in [0008-worker-user.sql](../migrations/0008-worker-user.sql), and more rules in [0009-cancelling-pays-back.sql](../migrations/0009-cancelling-pays-back.sql): cancelling a paid booking writes its refund, and the worker can only let holds expire |
+| Waitlist | [0010-waitlist.sql](../migrations/0010-waitlist.sql): the place in line, and who gets a freed berth |
 | Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns are in [0006-worker.sql](../migrations/0006-worker.sql), and its database user is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
 | Payment provider and messages to passengers, both simulated in one program | [outside.ts](../simulated/outside.ts); [start.ts](../simulated/start.ts) starts it with its settings |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
@@ -56,13 +56,14 @@ erDiagram
   trains ||--o{ runs : "one per day"
   trains ||--|{ berths : has
   fares ||--o{ berths : "set the price of"
+  fares ||--o{ bookings : "set the price of"
   bookings |o--o{ payments : "is paid by one of"
   payments ||--o| outbox : "may need a refund"
   runs ||--o{ bookings : "is booked by"
-  berths ||--o{ bookings : "is sold in"
+  berths |o--o{ bookings : "is sold in"
 ```
 
-A booking holds a run, a berth and a range of segments. Stops are numbered from 0, so a journey from stop 0 to stop 2 is
+A booking holds a run, a class, a berth and a range of segments. While it waits for a berth, it has a place in line instead. Stops are numbered from 0, so a journey from stop 0 to stop 2 is
 `[0,2)`. For one run and one berth, the ranges of holds and confirmed bookings can never overlap.
 
 The price is the fare of the train and class, times the number of parts between two stops.
@@ -72,6 +73,9 @@ The price is the fare of the train and class, times the number of parts between 
 ```mermaid
 stateDiagram-v2
   [*] --> held : a berth is free
+  [*] --> waiting : sold out, and the buyer wants to wait
+  waiting --> held : a berth is freed (30 minutes to pay)
+  waiting --> cancelled
   held --> confirmed : paid before the deadline
   held --> expired : after the deadline
   held --> cancelled : before the deadline
@@ -105,7 +109,7 @@ sequenceDiagram
       S-->>C: 201 with the same booking (422 key_reused if it was for something else)
     else no berth is free for the whole journey
       D-->>S: no berth
-      S-->>C: 409 sold_out
+      S-->>C: 409 sold_out (or 201 waiting, if the request says "waitlist": true)
     else another buyer, or a copy of this request, was faster
       D-->>S: a berth, but no booking (no_berth_sold_twice or one_booking_per_key)
       Note over S: look again, and take a random free berth
@@ -119,6 +123,33 @@ sequenceDiagram
 
 After the deadline, a hold stays `held` until the worker has ended it, because a payment that came in time may still be on its way to the disk. Only then
 is it `expired`, and its berth free. Cancelling frees the berth at once. Cancelling again, or too late, changes nothing.
+
+### Wait in line for a berth
+
+Code: [0010-waitlist.sql](../migrations/0010-waitlist.sql) and [bookings.ts](../src/bookings.ts). Tests: [waitlist.test.ts](../tests/waitlist.test.ts).
+
+```mermaid
+sequenceDiagram
+  participant C as Server or worker
+  participant D as PostgreSQL
+  Note over C,D: joining, when the train is sold out
+  C->>D: save a booking that waits
+  D->>D: wait for the turn of this train, day and class, then look for a free berth
+  alt a berth has become free in the meantime
+    D-->>C: nothing saved, so the server books it
+  else
+    D-->>C: waiting, with the next number in line
+  end
+  Note over C,D: freeing: a booking is cancelled, or a hold expires
+  C->>D: change the status
+  loop for each freed berth, until it fits nobody in line
+    D->>D: in the same turn: the lowest number whose whole journey fits gets a hold of 30 minutes, and a message is written
+  end
+  D-->>C: done, all in one transaction
+```
+
+Nobody outside the transaction ever sees the freed berth as free, so a new buyer cannot take it from the line. What this means for journeys of different
+length is provisional ([0020](decisions/0020-waitlist-first-who-fits.md)).
 
 ### Pay for a hold
 

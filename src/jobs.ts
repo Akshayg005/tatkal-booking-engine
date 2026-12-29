@@ -15,10 +15,11 @@ export interface Outside {
 
 export interface Job {
   id: string; // Whoever receives a job twice recognises it by this. Ids are in the order of the events, so the highest one is the latest.
-  kind: 'booking_confirmed' | 'booking_cancelled' | 'refund';
+  kind: 'booking_confirmed' | 'booking_cancelled' | 'berth_offered' | 'refund';
   attempts: number;
   bookingId: string | null;
   passengerName: string | null;
+  payBefore: string | null; // Only for a berth from the waitlist.
   paymentId: string | null;
   amountPaise: number | null;
   paymentInUse: boolean;
@@ -53,6 +54,7 @@ export async function takeJob(pool: Pool, kind: JobKind): Promise<Job | undefine
       FROM due WHERE o.id = due.id RETURNING o.*
     )
     SELECT t.id, t.kind, t.attempts, t.booking_id AS "bookingId", k.passenger_name AS "passengerName",
+      CASE WHEN t.kind = 'berth_offered' THEN to_char(k.hold_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "payBefore",
       t.payment_id AS "paymentId", p.amount_paise AS "amountPaise",
       EXISTS (SELECT FROM bookings b WHERE b.id = p.booking_id AND b.payment_id = p.id AND b.status = 'confirmed') AS "paymentInUse"
     FROM taken t LEFT JOIN bookings k ON k.id = t.booking_id LEFT JOIN payments p ON p.id = t.payment_id`, [kind === 'refund']);
@@ -61,12 +63,12 @@ export async function takeJob(pool: Pool, kind: JobKind): Promise<Job | undefine
 
 /** Tells the other program about a job. It has to repeat the job's id within the time limit, and anything else is an error. */
 export async function sendJob(outside: Outside, job: Job, timeLimit = 5_000): Promise<void> {
-  const { id, kind, bookingId, passengerName, paymentId, amountPaise, paymentInUse } = job;
+  const { id, kind, bookingId, passengerName, payBefore, paymentId, amountPaise, paymentInUse } = job;
   // The database refuses such a refund. This is a second look, because money that has left does not come back.
   if (kind === 'refund' && paymentInUse) throw new Error('a booking is using this payment, so it is not refunded');
   const [path, fields] = kind === 'refund'
     ? ['refunds', { eventId: id, paymentId, amountPaise }]
-    : ['passenger-messages', { eventId: id, kind, bookingId, passengerName }];
+    : ['passenger-messages', { eventId: id, kind, bookingId, passengerName, ...(payBefore !== null && { payBefore }) }];
   const body = JSON.stringify(fields);
   const response = await fetch(new URL(path, outside.url), {
     method: 'POST', headers: { 'content-type': 'application/json', signature: signMessage('job', outside.secret, body) }, body,

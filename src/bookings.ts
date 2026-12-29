@@ -10,19 +10,22 @@ export interface NewBooking {
   from: string;
   to: string;
   passengerName: string;
+  /** If the train is sold out, wait in line for a berth (0020). */
+  waitlist?: boolean;
 }
 
 /** What the outside world may know about a booking. It leaves out the passenger's name. */
 export interface Booking {
   id: string;
-  status: 'held' | 'confirmed' | 'cancelled' | 'expired';
+  status: 'waiting' | 'held' | 'confirmed' | 'cancelled' | 'expired';
   train: string;
   date: string;
   from: string;
   to: string;
   class: string;
-  coach: string;
-  berth: number;
+  /** Both are missing while the booking waits, and if it was cancelled while it waited. */
+  coach?: string;
+  berth?: number;
   /** What the whole journey costs. Only bookings from before Gate 3 have no price. */
   farePaise?: number;
   /** The hold ends at this moment unless it is paid by then. Only a hold has it. If it is in the past, the outcome is not known yet. */
@@ -36,18 +39,19 @@ export type BookingRefusal = 'no_such_train' | 'no_such_journey' | 'sold_out' | 
 // may have come in time and still be on its way to the disk, and nobody may see "expired" and later "confirmed" (0016).
 const DESCRIBE_BOOKING = `
   SELECT k.id, k.status, k.train_number AS train, to_char(r.departs_on, 'YYYY-MM-DD') AS date,
-    f.station AS "from", t.station AS "to", b.class, b.coach, b.number AS berth,
+    f.station AS "from", t.station AS "to", k.class, b.coach, b.number AS berth,
     k.fare_paise AS "farePaise", CASE WHEN k.status = 'held'
       THEN to_char(k.hold_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "holdExpiresAt"
   FROM booking k
   JOIN runs r ON r.id = k.run_id
-  JOIN berths b ON b.id = k.berth_id
+  LEFT JOIN berths b ON b.id = k.berth_id
   JOIN stops f ON f.train_number = k.train_number AND f.position = k.from_stop
   JOIN stops t ON t.train_number = k.train_number AND t.position = k.to_stop`;
 
 /**
  * Holds a berth that is free for the whole journey: the first one, or a random one after losing a race for it (0014).
  * The buyer now has holdSeconds to pay.
+ * If no berth is free and the buyer wants to wait, they join the waitlist (0020).
  * A key that already has a booking gives that booking again, so sending a request twice never books twice (I3).
  * Only the benchmark passes tryOnce, to compare other ways to handle the race.
  */
@@ -58,8 +62,10 @@ export async function book(
   if (typeof journey === 'string') return journey;
   const deadline = performance.now() + RETRY_FOR; // Only now, because findJourney may have waited for a free connection.
   let result = await tryOnce(pool, journey, wanted, key, 'first', holdSeconds);
-  while (result === 'just_sold' && performance.now() < deadline) {
-    result = await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
+  while (performance.now() < deadline) {
+    if (result === 'just_sold') result = await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
+    else if (result === 'sold_out' && wanted.waitlist) result = await joinLine(pool, journey, wanted, key) ?? 'just_sold';
+    else break;
   }
   // The faster buyer may have been a copy of this very request. Then this last try finds its booking, and books nothing.
   if (result === 'just_sold' && await hasBooking(pool, key)) result = await tryOnce(pool, journey, wanted, key, 'random', holdSeconds);
@@ -95,8 +101,7 @@ export async function tryToBook(
       SELECT * FROM earlier UNION ALL SELECT * FROM new
     )
     SELECT described.*, EXISTS (SELECT FROM free) AS "sawFreeBerth", EXISTS (
-      SELECT FROM earlier e JOIN berths b ON b.id = e.berth_id
-      WHERE (e.run_id, b.class, e.from_stop, e.to_stop, e.passenger_name) <> ($1, $3, $4, $5, $6)
+      SELECT FROM earlier e WHERE (e.run_id, e.class, e.from_stop, e.to_stop, e.passenger_name) <> ($1, $3, $4, $5, $6)
     ) AS reused
     -- one_row makes sure that there is an answer even if there is no booking to describe.
     FROM (SELECT) one_row LEFT JOIN (${DESCRIBE_BOOKING}) described ON true`,
@@ -107,6 +112,17 @@ export async function tryToBook(
   if (reused) return 'key_reused';
   if (isFound(booking)) return withoutGaps(booking);
   return sawFreeBerth ? 'just_sold' : 'sold_out';
+}
+
+/** Joins the waitlist. Gives nothing if a berth has become free in the meantime, or if a copy of this request was faster. */
+async function joinLine(pool: Pool, journey: Journey, wanted: NewBooking, key: string): Promise<Booking | undefined> {
+  const { rows } = await pool.query<Row>(`
+    WITH booking AS (
+      -- The database gives out the place in line, and leaves this row out if a berth is free.
+      INSERT INTO bookings (train_number, run_id, class, from_stop, to_stop, passenger_name, idempotency_key, status)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, 'waiting') ON CONFLICT DO NOTHING RETURNING *
+    ) ${DESCRIBE_BOOKING}`, [wanted.train, journey.runId, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName, key]);
+  return rows[0] && withoutGaps(rows[0]);
 }
 
 async function hasBooking(pool: Pool, key: string): Promise<boolean> {
@@ -132,12 +148,15 @@ export async function findBooking(pool: Pool, id: string): Promise<Booking | und
   return rows[0] && withoutGaps(rows[0]);
 }
 
-/** Frees the berth at once, and pays back what was paid. If the booking has ended already, nothing changes, and the answer says how it ended. */
+/**
+ * Frees the berth at once, for the first in line whose journey fits (0020), and pays back what was paid.
+ * If the booking has ended already, nothing changes, and the answer says how it ended.
+ */
 export async function cancelBooking(pool: Pool, id: string): Promise<Booking | undefined> {
   const { rows } = await pool.query<Row>(`
     WITH booking AS (
       UPDATE bookings SET status = 'cancelled'
-      WHERE id = $1 AND status IN ('held', 'confirmed') RETURNING * -- The database skips a hold that is over (0016).
+      WHERE id = $1 AND status IN ('waiting', 'held', 'confirmed') RETURNING * -- The database skips a hold that is over (0016).
     ) ${DESCRIBE_BOOKING}`, [id]);
   return rows[0] ? withoutGaps(rows[0]) : findBooking(pool, id);
 }
