@@ -1,5 +1,5 @@
 import type { Socket } from 'node:net';
-import type { FastifyError, FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 const INTERNAL_ERROR = JSON.stringify({
   error: 'internal_error', message: 'Something went wrong on our side. If you send the request again, keep its idempotency-key.',
@@ -35,6 +35,14 @@ export function addErrorHandling(app: FastifyInstance): void {
   // First in line, because Fastify's own listener closes the connection and the client's address is lost.
   app.server.prependListener('clientError', (error: NodeJS.ErrnoException, socket: Socket) =>
     app.log.info({ code: error.code, remoteAddress: socket.remoteAddress }, 'unreadable request refused'));
+}
+
+/** Lets one area of routes write something down about a request that is refused as bad. The answer stays the same as everywhere. */
+export function noticeBadRequests(area: FastifyInstance, notice: (request: FastifyRequest) => void): void {
+  area.setErrorHandler((error, request) => {
+    if (isBadRequest(error)) notice(request);
+    throw error; // Fastify hands it to the handler above.
+  });
 }
 
 /**

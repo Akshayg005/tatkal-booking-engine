@@ -17,7 +17,9 @@ const NOW = () => Math.floor(Date.now() / 1000);
 
 async function setUp(t: TestContext, berths = 1) {
   const pool = createPool(DATABASE_URL);
-  const app = buildApp({ pool, logger: false, paymentSecret: PAYMENT_SECRET });
+  const lines: string[] = [];
+  const stream = { write: (line: string) => { lines.push(line); } };
+  const app = buildApp({ pool, logger: { level: 'info', stream }, paymentSecret: PAYMENT_SECRET });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B', 'C'], berths });
   const hold = async (holdSeconds = 300): Promise<Booking> => {
@@ -34,7 +36,7 @@ async function setUp(t: TestContext, berths = 1) {
       'SELECT kind, payment_id AS "paymentId" FROM outbox WHERE booking_id = $1 ORDER BY kind, payment_id', [bookingId]);
     return { status: booking?.status, usedPayment: booking?.paymentId ?? null, payments: payments.map(({ id }) => id), events };
   };
-  return { app, pool, hold, saved };
+  return { app, pool, hold, saved, lines };
 }
 
 const paymentFor = ({ id, farePaise = 0 }: Booking): Payment => ({ paymentId: `pay_${randomUUID()}`, bookingId: id, amountPaise: farePaise });
@@ -78,12 +80,46 @@ for (const [name, change] of [
     const booking = await hold();
     const payment = change(paymentFor(booking));
     assert.equal((await sendPayment(app, payment)).statusCode, 200);
-    assert.deepEqual((await saved(payment.bookingId)).events, [refundOf(payment)]);
+    assert.deepEqual((await saved(payment.bookingId ?? '')).events, [refundOf(payment)]);
     assert.equal((await saved(booking.id)).status, 'held');
     assert.equal((await sendPayment(app, paymentFor(booking))).statusCode, 200);
     assert.equal((await saved(booking.id)).status, 'confirmed');
   });
 }
+
+test('I6: a payment whose booking id nobody can read is refunded once, and somebody is told', async (t) => {
+  const { app, pool, lines } = await setUp(t);
+  for (const bookingId of [`urn:uuid:${randomUUID()}`, '42', '', "'; --", 'x'.repeat(300)]) {
+    const payment = { paymentId: `pay_${randomUUID()}`, bookingId, amountPaise: 7 };
+    for (const copy of ['first', 'second']) assert.equal((await sendPayment(app, payment)).statusCode, 200, `${copy} ${bookingId}`);
+    const { rows } = await pool.query(`SELECT p.booking_id, p.amount_paise, o.kind, o.booking_id AS for_booking
+      FROM payments p LEFT JOIN outbox o ON o.payment_id = p.id WHERE p.id = $1`, [payment.paymentId]);
+    assert.deepEqual(rows, [{ booking_id: null, amount_paise: 7, kind: 'refund', for_booking: null }]);
+    assert.match(lines.join(''), new RegExp(`"level":50.*"paymentId":"${payment.paymentId}"`));
+  }
+  assert.doesNotMatch(lines.join(''), /urn:uuid|xxx/);
+});
+
+test('a signed payment that we cannot even store leaves its number in the log, and nothing else of it', async (t) => {
+  const { app, lines } = await setUp(t);
+  const errors = () => lines.filter((line) => line.includes('"level":50')).join('');
+  const paymentId = `pay_${randomUUID()}`;
+  const send = (fields: object, change?: { type?: string; secret?: string }) =>
+    sendPayment(app, { paymentId, bookingId: randomUUID(), amountPaise: 1, ...fields }, change);
+  assert.equal((await send({ amountPaise: 'a lot' }, { type: 'payment.failed' })).statusCode, 400); // No money moved.
+  assert.equal((await send({ amountPaise: 'a lot' }, { secret: 'somebody-elses-secret' })).statusCode, 401);
+  assert.equal((await sendPayment(app, { paymentId, bookingId: '', amountPaise: 1 }, { headers: { 'content-type': 'text/plain' } })).statusCode, 415);
+  assert.equal(errors(), ''); // Anybody could write into the log this way.
+  for (const fields of [{ amountPaise: 2 ** 31 }, { amountPaise: 0.5 }, { bookingId: 42 }, { bookingId: undefined }, { note: 'SECRET' }]) {
+    lines.length = 0;
+    assert.equal((await send(fields)).statusCode, 400, JSON.stringify(fields));
+    assert.match(errors(), new RegExp(`"paymentId":"${paymentId}"`), JSON.stringify(fields));
+  }
+  lines.length = 0;
+  assert.equal((await send({ paymentId: 'not a number: SECRET' })).statusCode, 400); // A number like this could hold anything.
+  assert.match(errors(), /cannot be used/);
+  assert.doesNotMatch(errors(), /SECRET/);
+});
 
 test('I3: a second payment for the same booking is refunded', async (t) => {
   const { app, hold, saved } = await setUp(t);
@@ -268,6 +304,11 @@ test('the database refuses a booking with the payment of another one, with too l
   }
 });
 
+test('the database refuses a message about no booking', async (t) => {
+  const { pool } = await setUp(t);
+  await assert.rejects(pool.query("INSERT INTO outbox (kind) VALUES ('booking_confirmed')"), /check constraint/);
+});
+
 test('the database writes down at most one refund for each payment', async (t) => {
   const { app, pool, hold } = await setUp(t);
   const booking = await hold(0);
@@ -315,7 +356,7 @@ test('a signed message that makes no sense is a 400, and other kinds of content 
   });
   const good = { type: 'payment.succeeded', paymentId: 'pay_1', bookingId: randomUUID(), amountPaise: 1 };
   for (const change of [
-    { type: 'payment.maybe' }, { paymentId: '' }, { paymentId: 'x'.repeat(65) }, { paymentId: 'a b' }, { paymentId: 81 }, { bookingId: '81' },
+    { type: 'payment.maybe' }, { paymentId: '' }, { paymentId: 'x'.repeat(65) }, { paymentId: 'a b' }, { paymentId: 81 }, { bookingId: 81 },
     { amountPaise: 0 }, { amountPaise: -1 }, { amountPaise: 1.5 }, { amountPaise: '1' }, { amountPaise: 2 ** 31 }, { amountPaise: undefined }, { note: 'x' },
   ]) {
     const response = await sendSigned(app, JSON.stringify({ ...good, ...change }));

@@ -37,7 +37,7 @@ flowchart LR
 | Tables, and the rule that no berth is sold twice | [0001-trains-and-bookings.sql](../migrations/0001-trains-and-bookings.sql) |
 | The rule that one request makes at most one booking | [0003-one-booking-per-key.sql](../migrations/0003-one-booking-per-key.sql) |
 | Prices and holds | [0004-holds.sql](../migrations/0004-holds.sql) |
-| The rule that a hold ends exactly once, payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql) |
+| The rule that a hold ends exactly once, payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql), [0007-unreadable-payments.sql](../migrations/0007-unreadable-payments.sql) |
 | Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns and the check of refunds are in [0006-worker.sql](../migrations/0006-worker.sql) |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
 | Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql) |
@@ -129,13 +129,14 @@ sequenceDiagram
   participant D as PostgreSQL
   P->>S: POST /payments/messages (payment-signature; type, payment, booking, amount)
   Note over S: signature missing, wrong or over 5 minutes old: 401, before the message is read
+  Note over S: its number or amount is unreadable: 400, and an error in our log
   Note over S: "payment failed" changes nothing: 200
   S->>D: store the payment, and use it or write down a refund (one statement)
   alt this payment is already stored
     D-->>S: nothing new
   else held, before the deadline, and the right amount
     D-->>S: confirmed, and an event for the passenger
-  else too late, cancelled, already paid, a wrong amount or an unknown booking
+  else too late, cancelled, already paid, a wrong amount, or an unknown or unreadable booking
     D-->>S: a refund to be paid back
   end
   S-->>P: 200 received

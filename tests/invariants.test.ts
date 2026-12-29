@@ -30,7 +30,7 @@ const bookStep: fc.Arbitrary<Step> = fc.integer({ min: 0, max: STATIONS.length -
 const payStep: fc.Arbitrary<Step> = fc.nat({ max: MAX_STEPS }).map((nth) => ({ pay: nth }));
 const cancelStep: fc.Arbitrary<Step> = fc.nat({ max: MAX_STEPS }).map((nth) => ({ cancel: nth }));
 // Without size: 'max', fast-check would stop at 10 steps.
-const steps = fc.array(fc.oneof({ weight: 5, arbitrary: bookStep }, { weight: 3, arbitrary: payStep }, { weight: 2, arbitrary: cancelStep },
+const steps = fc.array(fc.oneof({ weight: 5, arbitrary: bookStep }, { weight: 4, arbitrary: payStep }, { weight: 2, arbitrary: cancelStep },
   { weight: 1, arbitrary: fc.constant<Step>('expire') }), { minLength: 1, maxLength: MAX_STEPS, size: 'max' });
 
 /** Finds double sales by comparing every pair of stops itself, without the constraint or its range type. */

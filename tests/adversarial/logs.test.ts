@@ -70,10 +70,14 @@ test('payment messages are logged without the booking id or a signature, and a p
   const [bookingId, other, paymentId] = [randomUUID(), randomUUID(), `pay_${randomUUID()}`];
   await sendPayment(app, { paymentId, bookingId, amountPaise: 1 });
   assert.doesNotMatch(lines.join(''), new RegExp(paymentId));
-  await sendPayment(app, { paymentId, bookingId: other, amountPaise: 1 });
+  await sendPayment(app, { paymentId, bookingId: other, amountPaise: 2 });
   await sendPayment(app, { paymentId, bookingId, amountPaise: 1 }, { secret: 'somebody-elses-secret' });
   const log = lines.join('');
-  assert.match(log, new RegExp(`"level":50.*"paymentId":"${paymentId}"`));
+  // Enough to find both bookings, but not enough to cancel them.
+  const twice = JSON.parse(lines.find((line) => line.includes('"level":50')) ?? '{}') as object;
+  assert.partialDeepStrictEqual(twice, {
+    paymentId, stored: { bookingStartsWith: bookingId.slice(0, 18), amountPaise: 1 }, refused: { bookingStartsWith: other.slice(0, 18), amountPaise: 2 },
+  });
   assert.match(log, /wrong signature/);
   assert.doesNotMatch(log, new RegExp(`${bookingId}|${other}|v1=`));
 });

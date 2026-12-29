@@ -118,9 +118,9 @@ test('I2, I6: a payment that races with the worker either confirms, or the hold 
       const { id, farePaise = 0 } = await hold(0.1);
       await sleep(Math.random() * 200);
       const paymentId = randomUUID();
-      const said = await recordPayment(pool, { paymentId, bookingId: id, amountPaise: farePaise });
-      const status = said === 'confirmed' ? 'confirmed' : 'expired';
-      for (const giveUp = Date.now() + 2_000; await statusOf(pool, id) !== status;) assert.ok(Date.now() < giveUp, `${said}, but not ${status}`);
+      const confirmed = await recordPayment(pool, { paymentId, bookingId: id, amountPaise: farePaise }) === 'confirmed';
+      const status = confirmed ? 'confirmed' : 'expired';
+      for (const giveUp = Date.now() + 2_000; await statusOf(pool, id) !== status;) assert.ok(Date.now() < giveUp, `not ${status} in the end`);
       const { rows } = await pool.query('SELECT kind, payment_id FROM outbox WHERE booking_id = $1', [id]);
       assert.deepEqual(rows, [status === 'confirmed' ? { kind: 'booking_confirmed', payment_id: null } : { kind: 'refund', payment_id: paymentId }]);
       outcomes[status] += 1;
@@ -150,13 +150,13 @@ test('a message and a refund arrive with what the other program needs, and are n
   assert.deepEqual(lines, []);
 });
 
-test('a refund for a booking that does not exist is sent as well', async (t) => {
+test('a refund for a booking that does not exist, or that nobody can read, is sent as well', async (t) => {
   const { pool } = await setUp(t);
-  const paymentId = randomUUID();
-  await recordPayment(pool, { paymentId, bookingId: randomUUID(), amountPaise: 7 });
+  const paymentIds = [randomUUID(), randomUUID()].sort();
+  for (const [i, bookingId] of [randomUUID(), 'unreadable'].entries()) await recordPayment(pool, { paymentId: paymentIds[i] ?? '', bookingId, amountPaise: 7 });
   const { url, received } = await openOutside(t);
   await doJobs(pool, url, openLog().log);
-  assert.deepEqual(received.map((each) => [each.path, each.paymentId, each.amountPaise]), [['/refunds', paymentId, 7]]);
+  assert.deepEqual(received.map((each) => [each.path, each.paymentId, each.amountPaise]).sort(), paymentIds.map((id) => ['/refunds', id, 7]));
 });
 
 test('I6: a payment that a booking is using is never refunded, whatever somebody writes into the outbox', async (t) => {

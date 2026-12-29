@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { buildApp } from '../src/app.ts';
 import { createPool } from '../src/db.ts';
+import { signMessage } from '../src/payment-signature.ts';
 import { NO_FIELDS } from '../src/route-rules.ts';
-import { DATABASE_URL, PAYMENT_SECRET, appForTest } from './helpers.ts';
+import { DATABASE_URL, PAYMENT_SECRET, appForTest, withNewKey } from './helpers.ts';
 
 const answer = {
   querystring: NO_FIELDS,
@@ -98,8 +100,25 @@ test('an unknown address answers 404 in the same shape as other errors', async (
 test('a request problem keeps its own status, such as 413 for a body that is too big', async (t) => {
   const app = appForTest(t);
   app.post('/try', { schema: { ...answer, body: holdBody } }, () => ({}));
-  const response = await app.inject({ method: 'POST', url: '/try', payload: { berth: 1, note: 'x'.repeat(2_000_000) } });
+  const response = await app.inject({ method: 'POST', url: '/try', payload: { berth: 1, note: 'x'.repeat(5_000) } });
   assert.equal(response.statusCode, 413);
+});
+
+test('SEC-027: the real routes refuse a body of more than 4 KB, signed or not, and the largest valid ones still fit', async (t) => {
+  const app = appForTest(t);
+  // JSON may write every character as six, and an emoji as twelve.
+  const sixfold = (character: string) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0');
+  const escaped = (value: object) => JSON.stringify(value).replace(/"([^"]*)"/g, (_, text: string) => '"' + text.split('').map(sixfold).join('') + '"');
+  const booking = { train: '99999', date: '2030-01-01', class: 'SL', from: 'ABCDE', to: 'FGHIJ', passengerName: 'A' + '𝒜'.repeat(99) };
+  const payment = { type: 'payment.succeeded', paymentId: 'x'.repeat(64), bookingId: randomUUID(), amountPaise: 2 ** 31 - 1 };
+  const post = (url: string, payload: string) => app.inject({
+    method: 'POST', url, payload, headers: { ...withNewKey(), 'content-type': 'application/json', 'payment-signature': signMessage(PAYMENT_SECRET, payload) },
+  });
+  const largest = { '/bookings': escaped(booking), '/payments/messages': escaped({ ...payment, paymentId: randomUUID() + 'x'.repeat(28) }) };
+  assert.ok(largest['/bookings'].length > 1_500);
+  assert.equal((await post('/bookings', largest['/bookings'])).json<{ error: string }>().error, 'no_such_train'); // So it was read.
+  assert.equal((await post('/payments/messages', largest['/payments/messages'])).statusCode, 200);
+  for (const [url, payload] of Object.entries(largest)) assert.equal((await post(url, payload + ' '.repeat(4_097 - payload.length))).statusCode, 413, url);
 });
 
 test('a route can declare that it takes no body', async (t) => {

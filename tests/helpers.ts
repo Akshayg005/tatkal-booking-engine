@@ -38,7 +38,7 @@ export function appForTest(t: TestContext, databaseUrl = DATABASE_URL): FastifyI
 
 /** What the payment provider sends. The change can make it a forged or a broken message. */
 export function sendPayment(
-  app: FastifyInstance, payment: Payment, change: { type?: string; secret?: string; seconds?: number; headers?: object; payload?: string } = {},
+  app: FastifyInstance, payment: { [Field in keyof Payment]: unknown }, change: { type?: string; secret?: string; seconds?: number; headers?: object; payload?: string } = {},
 ) {
   const { type = 'payment.succeeded', secret = PAYMENT_SECRET, seconds } = change;
   const body = JSON.stringify({ type, ...payment });

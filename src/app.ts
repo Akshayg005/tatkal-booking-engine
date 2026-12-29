@@ -20,6 +20,8 @@ interface AppOptions {
 export function buildApp({ pool, logger, holdSeconds, paymentSecret }: AppOptions): FastifyInstance {
   const app = fastify({
     logger: logger && { ...logger, serializers: logSerializers },
+    // Our longest valid request needs about half of this. An unfinished body stays in memory, so many slow senders could fill it.
+    bodyLimit: 4_096,
     // Time to receive a whole request, and its headers. Node checks these once per interval.
     requestTimeout: 10_000,
     http: { headersTimeout: 5_000, connectionsCheckingInterval: 1_000 },

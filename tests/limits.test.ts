@@ -41,6 +41,21 @@ describe('time limits', { concurrency: true }, () => {
     assert.ok(ms < 13_000, `took ${ms} ms`);
   });
 
+  it('ends a transaction that is left open for 5 seconds, and its connection never goes back to the pool', async (t) => {
+    const pool = createPool(DATABASE_URL);
+    t.after(() => pool.end());
+    const client = await pool.connect();
+    const lost = once(client, 'error');
+    await client.query('BEGIN');
+    const start = Date.now();
+    const [error] = await lost as [{ code?: string }];
+    assert.equal(error.code, '25P03');
+    assert.ok(Date.now() - start > 4000 && Date.now() - start < 8000, `took ${Date.now() - start} ms`);
+    await assert.rejects(client.query('COMMIT'));
+    client.release(true);
+    assert.equal((await pool.query('SELECT 1 AS one')).rowCount, 1);
+  });
+
   it('stops a query that runs for more than 2 seconds', async (t) => {
     const pool = createPool(DATABASE_URL);
     t.after(() => pool.end());

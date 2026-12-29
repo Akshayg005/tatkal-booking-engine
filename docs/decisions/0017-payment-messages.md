@@ -37,6 +37,12 @@ The first one.
 | In time, and the right amount | The hold becomes a booking |
 | After the deadline (I6), or for a cancelled booking | Refund |
 | A second payment for the same booking, a wrong amount, or an unknown booking | Refund |
+| The booking id is not an id at all, such as `urn:uuid:...` or `42` | Refund, and an error in our log |
+| The payment number was used before, for another booking or amount | Nothing is saved. An error in our log shows both, so that a person can act on it |
+| The payment number, the amount or the whole message is unreadable | 400, and an error in our log with the payment number, if that can be read. Only a person can refund it |
+
+All of this is only for messages with a correct signature. The log shows just the first part of a booking id, because the whole id is enough to
+cancel the booking.
 
 **Refunds are kept until they are done.** The refund is written down in the same transaction as the payment, as a job (0019). It is
 tried again until the provider says yes, however long that takes. It carries the payment's id, so asking twice pays back once.

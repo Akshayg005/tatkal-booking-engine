@@ -1,20 +1,21 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
-import { WrongSignature } from '../errors.ts';
+import { WrongSignature, noticeBadRequests } from '../errors.ts';
 import { isSigned } from '../payment-signature.ts';
-import { recordPayment, type Payment } from '../payments.ts';
+import { isReadable, recordPayment, type Payment } from '../payments.ts';
 import { NO_FIELDS } from '../route-rules.ts';
 
 type Message = Payment & { type: 'payment.succeeded' | 'payment.failed' };
 
+const PAYMENT_NUMBER = '^[A-Za-z0-9_-]{1,64}$';
 const message = {
   type: 'object',
   additionalProperties: false,
   required: ['type', 'paymentId', 'bookingId', 'amountPaise'],
   properties: {
     type: { type: 'string', enum: ['payment.succeeded', 'payment.failed'] },
-    paymentId: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' },
-    bookingId: { type: 'string', format: 'uuid' },
+    paymentId: { type: 'string', pattern: PAYMENT_NUMBER },
+    bookingId: { type: 'string' }, // Any text. If it is not the id of a booking, the payment is refunded.
     amountPaise: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
   },
 };
@@ -40,16 +41,34 @@ export function addPaymentRoutes(app: FastifyInstance, pool: Pool, secret: strin
     // A request without a body never gets to the reader above.
     area.addHook('preValidation', (request, _reply, next) => next(signed.has(request) ? undefined : new WrongSignature()));
 
+    // Somebody paid, but we cannot even store it, so a person has to look at it.
+    noticeBadRequests(area, (request) => {
+      const { type, paymentId } = (request.body ?? {}) as Record<string, unknown>; // Signed, but not checked.
+      if (!signed.has(request) || type === 'payment.failed') return;
+      const known = typeof paymentId === 'string' && new RegExp(PAYMENT_NUMBER).test(paymentId);
+      request.log.error({ paymentId: known ? paymentId : undefined }, 'a signed payment message cannot be used, so its payment is not refunded');
+    });
+
     area.post<{ Body: Message }>('/payments/messages', {
       schema: { querystring: NO_FIELDS, headers, body: message, response: { 200: received } },
     }, async (request) => {
       const { type, ...payment } = request.body;
       // A failed payment changes nothing: the hold runs on, and the buyer may try again. So the order of messages does not matter.
       const result = type === 'payment.failed' ? 'failed' : await recordPayment(pool, payment);
-      if (result === 'contradiction') request.log.error({ paymentId: payment.paymentId }, 'the provider used one payment number for two payments');
-      else request.log.info({ result }, 'payment message');
+      const { paymentId } = payment;
+      if (typeof result === 'object') {
+        request.log.error({ paymentId, stored: forLog(result), refused: forLog(payment) }, 'the provider used one payment number for two payments');
+      } else {
+        request.log.info({ result }, 'payment message');
+        if (result === 'refund' && !isReadable(payment.bookingId)) request.log.error({ paymentId }, 'a payment without a readable booking id is refunded');
+      }
       return { status: 'received' };
     });
     done();
   });
+}
+
+/** Enough of the booking id to find the booking. The rest of it cannot be guessed, and whoever knows it can cancel the booking (SEC-017). */
+function forLog({ bookingId, amountPaise }: Payment) {
+  return { bookingStartsWith: bookingId?.slice(0, 18), amountPaise };
 }

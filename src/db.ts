@@ -9,6 +9,8 @@ export function createPool(databaseUrl: string): Pool {
     connectionTimeoutMillis: 2000, // The default waits forever.
     statement_timeout: 2000, // PostgreSQL gives up on a slow query...
     query_timeout: 2500, // ...and we stop waiting if PostgreSQL itself has gone quiet.
+    // A transaction that we forgot keeps its locks. PostgreSQL then closes the connection, so never give it back to the pool: release(true).
+    idle_in_transaction_session_timeout: 5000,
   });
 }
 
