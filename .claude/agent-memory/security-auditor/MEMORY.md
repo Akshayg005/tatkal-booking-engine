@@ -1,1 +1,2 @@
 - [Local probing pitfalls](reference_local_probing.md) — timeouts, log rotation, load that fills the pool, safe hook tests, races on an own database
+- [Open checks](project_open_checks.md) — unfinished audit of the chaos run (10b7232), and SEC-035 to SEC-039 waiting for a re-test

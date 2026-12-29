@@ -3,6 +3,7 @@
 //   npm run chaos                      about a minute and a half, one minute of it with kills
 //   npm run chaos -- --seconds 600     longer
 // PostgreSQL runs in a container of its own, so the running service and the tests are not touched. "--keep" leaves it there afterwards, to look into it.
+// After Ctrl+C it stays as well. The first line that this program prints says how to remove it.
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -33,7 +34,7 @@ const counts = {
   'bookings': 0, 'had to wait in line': 0, 'paid at once': 0, 'paid close to the deadline': 0, 'paid twice': 0, 'never paid': 0, 'cancelled': 0, 'gave up waiting': 0,
   'servers killed': 0, 'workers killed': 0, 'PostgreSQL killed': 0,
   'cut off or refused: bookings': 0, 'cut off or refused: cancellations': 0, 'cut off or refused: payment messages': 0,
-  'kills with a hold to end': 0, 'kills with a hold to end and people in line': 0,
+  'looks at the rules during the run': 0, 'kills with a hold to end': 0, 'kills with a hold to end and people in line': 0,
 };
 const problems = new Set<string>();
 const between = (lowest: number, highest: number) => lowest + Math.random() * (highest - lowest);
@@ -67,6 +68,12 @@ async function asOwner<T>(work: (owner: Client) => Promise<T>): Promise<T> {
   }
 }
 
+/** True if this error only says that PostgreSQL was killed, or is still starting. Every other error is a mistake of ours. */
+function isDown(error: unknown): boolean {
+  const { code = '', message = '' } = error as { code?: string; message?: string };
+  return /^(ECONNREFUSED|ECONNRESET|EPIPE|57P0[123])$/.test(code) || /^(Connection terminated|timeout expired)/.test(message);
+}
+
 /** Repeats something that only works while PostgreSQL is up. */
 async function onceUp<T>(work: (owner: Client) => Promise<T>): Promise<T> {
   for (const giveUp = Date.now() + 60_000; ; await sleep(300)) {
@@ -90,8 +97,8 @@ function program(kind: 'servers' | 'workers', file: string, settings: Record<str
       const child = spawn(process.execPath, [path.join(import.meta.dirname, '../src', file)], { env: { PATH, SystemRoot, ...settings }, stdio: ['ignore', 'ignore', 'pipe'] });
       let errors = '';
       child.stderr.on('data', (chunk: Buffer) => { errors = (errors + chunk.toString()).slice(-1_000); });
-      child.once('exit', (code) => {
-        if (running === child) problems.add(`${file} stopped by itself with code ${code}: ${errors}`);
+      child.once('exit', (code, signal) => {
+        if (running === child) problems.add(`${file} stopped by itself with ${signal ?? `code ${code}`}: ${errors}`);
       });
       running = child;
       await once(child, 'spawn');
@@ -99,7 +106,7 @@ function program(kind: 'servers' | 'workers', file: string, settings: Record<str
     async kill() {
       const child = running;
       running = undefined; // So that the end is expected.
-      if (!child || child.exitCode !== null) return;
+      if (!child || child.exitCode !== null || child.signalCode !== null) return; // It has already ended.
       child.kill('SIGKILL');
       await once(child, 'exit');
     },
@@ -246,6 +253,7 @@ async function untilQuiet(provider: string): Promise<void> {
   console.log('Some work was still open after two minutes.'); // The check says what.
 }
 
+console.log(`Starting PostgreSQL. If you stop this run with Ctrl+C, remove it with: docker rm --force --volumes ${DATABASE}`);
 await docker('run', '--detach', '--name', DATABASE, '--cpus', '2', '--memory', '1g', '--publish', `127.0.0.1:${databasePort}:5432`,
   '--env', 'POSTGRES_USER=booking', '--env', 'POSTGRES_PASSWORD=only-for-chaos', '--env', 'POSTGRES_DB=booking', await imageOfTheService());
 let watching = true;
@@ -283,8 +291,13 @@ try {
   const end = Date.now() + SECONDS * 1_000;
   const watcher = (async () => { // These rules hold at every moment, not only at the end.
     for (; watching; await sleep(1_000)) {
-      const found = await asOwner(findProblemsNow).catch(() => new Map<string, string[]>()); // PostgreSQL is down.
-      for (const [rule, cases] of found) problems.add(`during the run: ${rule}: ${cases.join(', ')}`);
+      try {
+        const found = await asOwner(findProblemsNow);
+        counts['looks at the rules during the run'] += 1;
+        for (const [rule, cases] of found) problems.add(`during the run: ${rule}: ${cases.join(', ')}`);
+      } catch (error) {
+        if (!isDown(error)) problems.add(`the rules could not be checked during the run: ${String(error)}`);
+      }
     }
   })();
   await Promise.all([killUntil(end, victims), ...Array.from({ length: BUYERS }, async () => {

@@ -43,6 +43,17 @@ SEC-019 and SEC-020. The rights in the database after `setup.ts` were listed for
 other one's password, and `lock_payment` is the only function of ours that runs as the owner. A changed `search_path` does not fool it, and only `booking_app` may call it.
 Somebody who keeps every payment locked with it stops cancellations of paid bookings, but new payments go through, and the same user could stop more than that with a plain
 `UPDATE bookings SET status = status`. In a Linux container the worker finished its 4 running jobs after SIGTERM and stopped after 2 s, with exit code 0.
+Fourteenth audit: 2026-12-29, on commits `3ccd968`, `ac6cfb2` and `74fb762` (step 4 of Gate 3) and `79673da` (the waitlist), in containers of its own. It re-tested SEC-029, SEC-033 and
+SEC-034, added SEC-035 to SEC-039, and notes at SEC-017, SEC-018 and SEC-020. Checked without a finding:
+- A paid booking that is cancelled gets exactly one refund and one message: in 60 rounds with six cancellations at once, with ten copies of the payment message, and through the whole flow from hold to refund.
+- Neither database user could change a place in line, take a berth out of turn, or replace a function. Paying while waiting leads to a refund. The answer to somebody who waits holds no name and no place in line.
+  `booking_app` can write a `berth_offered` message for any booking, as it already could with the other kinds.
+- The upgrade from 0009 to 0010 changed no row besides the new class. The old server kept working on the new tables, but answered 404 for somebody who waits.
+- The server, the worker and the simulated outside run as `node` without any capability, on a read-only file system. The worker's `/tmp` takes 1 MB and starts no programs. CI has no secrets and may only read the code, and
+  `tests/smoke.ts` talks to 127.0.0.1 only. `ANALYZE` in the setup caused nothing to report.
+Fifteenth audit: 2026-12-29, on commit `10b7232` (the chaos run), **not finished**: the code was read, but nothing was run. No finding so far. From reading: `chaos/run.ts` publishes its PostgreSQL on 127.0.0.1 only,
+at a random port, and its owner's password differs from the one in `compose.yaml`. Our servers and workers get `PATH`, `SystemRoot` and their own settings, and nothing else from this machine. The two secrets are random for each run.
+`.dockerignore` keeps `chaos/` out of the image, and `simulated/start.ts` does not use the two new options of `simulated/outside.ts`.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -416,6 +427,7 @@ For fixed findings, the location and evidence describe the code as it was before
   PostgreSQL.
 - **Gate 3, step 2:** 2026-12-29, still open, with the same rating. Whoever has the id of a paid booking can now cancel a ticket that somebody paid for. The refund goes to
   the payer, but the berth is lost.
+- **Gate 3, step 4:** 2026-12-29, still open, with the same rating. Here is a way to get ids without the log: `GET /payments` and `GET /passenger-messages` of the simulated outside world list them, with names, see SEC-037.
 
 ### SEC-018: one client can take every berth, and fill the database
 
@@ -441,6 +453,9 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Gate 3, step 3:** 2026-12-29, still open, with the same ratings. With the worker running, a hold that is over no longer blocks its berth: 72 holds had all ended 0.4 s after the last
   deadline. Taking a class again and again still works. With holds of 4 s, one client that renewed 72 holds for 9 s left a rival 18 berths in 296 tries, and 11 in 281 tries when it simply
   asked again. The limit on active holds per user is still what is needed. The one-command start does not run the worker yet, so there the earlier note still applies.
+- **Gate 3, waitlist:** 2026-12-29, still open, with the same ratings, but worse. One client with 50 requests at a time joined one line 3,969 times in 30 s. Everybody whose turn comes gets a berth for 30 minutes without paying, instead of 5.
+  By calculation, those 30 seconds block all 72 berths of the class for more than a day, with no further request. Meanwhile an ordinary booking in the other class took 189 ms in the middle and 1.9 s at worst, and 12 requests got a 500. The limit per
+  user must count waiting bookings as well. A very long line does more harm than this, see SEC-035.
 
 ### SEC-019: the database's own log holds a password and personal data
 
@@ -488,6 +503,9 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Gate 3, step 2:** 2026-12-29, still open, with the same rating. The payment secret in `compose.yaml` is public as well. Whoever knows it confirms any hold without paying. Before
   deploying it needs a new random value from outside the repository, like the passwords. The check for 16 characters accepts 16 spaces, and would also accept the public value.
 - **Gate 3, step 3:** 2026-12-29, still open, with the same rating. The worker's database password is a third public one. `setup.ts` refuses the same password for both users.
+- **Gate 3, step 4:** 2026-12-29, still open, with the same rating. The secret between the worker and the outside world is one more public value. The `outside` container needs no database, but shares its network. From
+  inside it, the published owner's password worked, as a superuser. A superuser can start programs in the database container (`COPY ... FROM PROGRAM 'id'` answered `uid=999(postgres)`), and that container has neither
+  `no-new-privileges` nor a limit on processes. Suggested: a second network for `app`, `worker` and `outside`, without the database, and both settings for `db`.
 
 ### SEC-021: a passenger's name may contain invisible characters that change how it reads
 
@@ -659,7 +677,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-029: refunds and messages do not prove that they come from us
 
 - **Severity:** Low (Medium once deployed; High before the requests were signed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/jobs.ts` lines 53 to 66, `src/config.ts` line 55
 - **Evidence:** The payment provider must sign what it sends to us, but what the worker sends is not signed. A test program received
   `{"eventId":"...","paymentId":"p","amountPaise":5}` on `/refunds`, with no signature, key or password in the headers. The provider cannot tell this from a request by anybody else.
@@ -669,7 +687,7 @@ For fixed findings, the location and evidence describe the code as it was before
   everything, and refunds are marked as done that nobody paid.
 - **Suggested fix:** Sign every request as the provider does, with the time and the exact bytes, but with a second secret, so that a message in one direction cannot be used in the other. Let the simulated
   provider refuse the rest. Mark a refund as done only if the answer names its `eventId`. Refuse `http` unless the other program is on the same machine or in the same Compose network.
-- **Re-tested:** 2026-12-29, thirteenth audit. The worker's part is fixed, and the finding stays open for two things that are left.
+- **Re-tested:** 2026-12-29, thirteenth audit. The worker's part was fixed, and two things were left.
   - Fixed: every request carries a signature over the time and the exact bytes. Another body or a time 301 s ago makes it invalid. A job is done only if the answer is a success and repeats its
     `eventId`: a welcome page, an empty answer, another id, a list, and the right id with a 500 all failed. Answers over 1,000 bytes, also when compressed, were dropped at once.
   - Left: whoever receives the requests must check the signature and ignore an `eventId` that it has seen. An old request can be sent again for 5 minutes, and only that check makes it harmless. Nothing receives them yet
@@ -678,6 +696,11 @@ For fixed findings, the location and evidence describe the code as it was before
     names it for the time before deploying. A check at the start would be safer.
   - Nothing checks that `OUTSIDE_SECRET` differs from `PAYMENT_SECRET`: the worker started with the public value of the other one. Today that does no harm. Our own refund request, sent back to
     `/payments/messages` with the same secret, got a 400. To make it harmless for good, put the direction into the signed bytes, such as `refund.` before the time.
+- **Re-tested:** 2026-12-29, fourteenth audit, fixed.
+  - The simulated outside answered 401 to a job without a signature, with one that was 302 s old, with one made with the other secret, and with one made for payments. The same job twice was counted once.
+  - The signature now covers its purpose, so our server refused a job's signature even when it was made with the payment secret. The simulated outside does not start if both secrets are the same.
+  - The worker's settings refuse `http://provider.example/`, `http://8.8.8.8`, and the same address as one number or in IPv6. Plain `http` is left for this machine and for names without a dot, such as `outside`.
+  - To remember: the simulated outside forgets the ids it has seen when it restarts. A real provider must keep them, or a repeat after a restart is paid twice.
 
 ### SEC-030: a password in OUTSIDE_URL is written to the log, and stops every job
 
@@ -727,7 +750,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-033: a paid booking can be cancelled in the database without a refund, and the worker's user can do it to every booking
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `migrations/0008-worker-user.sql` lines 10 and 46 to 89
 - **Evidence:** Decision 0011 says that the worker's user can end holds and work through the jobs, and nothing else, because both users share the right to change a status and a hold can only expire
   when it is over. But that right covers more than `expired`. Logged in as `booking_worker`, `UPDATE bookings SET status = 'cancelled'` worked on a paid booking and on a hold that was still
@@ -737,12 +760,14 @@ For fixed findings, the location and evidence describe the code as it was before
   their money.
 - **Suggested fix:** Let the trigger refuse every step but `expired` for `booking_worker`. For both users, let the database write the refund itself when a paid booking is cancelled, or refuse at the end of
   the statement if there is none, as I6 promises. Correct the sentence in 0011.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-29, fourteenth audit, fixed, with migration 0009 and again with 0010. `booking_worker` could not cancel a paid booking, a hold or somebody who waits, also not through `SET ROLE`, `MERGE` or a `DO` block.
+  `booking_app` can cancel, and the database then writes one refund and one message, also through `ON CONFLICT DO UPDATE`. It could not go around that in two steps (paid to held, paid to expired) or by dropping
+  the payment. No foreign key changes rows by itself, and no trigger is switched off.
 
 ### SEC-034: a payment can still be both used and refunded, in a transaction with an older view
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `migrations/0008-worker-user.sql` lines 31, 32, 39 and 80
 - **Evidence:** Using and refunding a payment lock it first, and then look at what the other one did. That works in the normal mode of PostgreSQL (`READ COMMITTED`): in both orders the second one was refused. But
   `booking_app` may choose the mode. In `REPEATABLE READ` and in `SERIALIZABLE`, the look shows the time when the transaction began, and a lock alone does not cause an error there. In both modes and both orders, both
@@ -752,6 +777,74 @@ For fixed findings, the location and evidence describe the code as it was before
   the same payment from an older transaction, and have the ticket and the money.
 - **Suggested fix:** Keep the outcome in one place that both steps must change, such as a column `outcome` in `payments` that a function sets from empty to `used` or `refunded` with an `UPDATE`. PostgreSQL
   then refuses the second one in every mode. Or let both triggers refuse any mode but `read committed` (`current_setting('transaction_isolation')`). Neither was tested.
+- **Re-tested:** 2026-12-29, fourteenth audit, fixed, with migration 0009 and again with 0010. In all four modes and both orders, a payment was never both used and refunded. Changing the mode inside a transaction or a savepoint was refused.
+  Giving the lock back with a savepoint, and doing both steps in one statement, one block or one `MERGE`, did not work either.
+
+### SEC-035: a long line stops the end of every hold, on all trains
+
+- **Severity:** Medium (High once deployed)
+- **Status:** open
+- **Location:** `src/jobs.ts` lines 4 and 32 to 41, `migrations/0010-waitlist.sql` lines 108 to 142
+- **Evidence:** The worker ends up to 100 holds in one statement, and for each freed berth the database looks through the line for that class. On one processor, with 72 overdue holds, a round took about 0.8 s
+  with 10,000 people in line. With 60,000 it failed after the limit of 2 s, and so did all six rounds: `canceling statement due to statement timeout`. The limit is reached somewhere from 30,000 on. Nothing is saved then, and the next round
+  takes the same 100 holds. An overdue hold in another class was in the same round, and never ended. Its buyer cannot cancel it either, because it is over (200, still `held`). One client joined about 130 times a second, so
+  60,000 take about 8 minutes. A single cancellation is no problem: at most 154 ms with 150,000 in line.
+- **Attack:** A script takes all berths of a class and then joins its line 60,000 times. When its holds are over, the worker gets stuck for good, and no unpaid berth on any train is ever sold again.
+- **Suggested fix:** End fewer holds in one statement. With 10 instead of 100, all 72 ended in 3 s, the slowest round took 0.5 s, and none failed. After a round that fails, try the holds one by one, so that a bad one cannot hold up
+  the others. Before deploying: a limit for the length of a line, and for each user (SEC-018).
+- **Re-tested:** not yet
+
+### SEC-036: a database user that keeps one turn stops the end of every hold
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `migrations/0010-waitlist.sql` lines 35 and 36, `src/jobs.ts` lines 32 to 41
+- **Evidence:** `take_turn()` is a lock that every database user can take, with the function or with `pg_advisory_lock`. While `booking_app` or `booking_worker` kept it for one class of one train, cancelling a berth and joining the line there got a
+  500 after 2 s. All three rounds of the worker failed too, and an overdue hold on another day's train did not end. A lock taken for the session was still there after 6 s without a transaction, so the limit for idle
+  transactions does not help. Everything worked again as soon as the connection was closed.
+- **Attack:** Someone who can run SQL as the server or the worker opens one connection and takes one lock. From then on, no hold that is over ends on any train, until somebody closes that connection.
+- **Suggested fix:** As in SEC-035, do not let one train hold up the others. To close the rest, lock a row that only the owner may lock, as `lock_payment()` does. Taking away the right to call `take_turn()` is not enough. If it happens,
+  `pg_locks` shows the connection, and `pg_terminate_backend` ends it.
+- **Re-tested:** not yet
+
+### SEC-037: a web page can pay through the simulated provider, and perhaps read all booking ids and names
+
+- **Severity:** Low (High if the simulated provider is ever deployed)
+- **Status:** open
+- **Location:** `simulated/outside.ts` lines 70 to 101, `src/app.ts`
+- **Evidence:** Neither program looks at the `Host` or the `Origin` of a request.
+  - Another site: `POST /pay` with `Origin: https://evil.example` and `content-type: text/plain`, which browsers send without asking first, got a 202, and the booking was `confirmed`. `POST /bookings/<id>/cancel` from another site got a 200.
+    For both, the page has to know the id. Booking needs JSON and an own header, and the question that a browser asks first got a 404.
+  - DNS rebinding, where the attacker's own name suddenly leads to 127.0.0.1: with `Host: evil.example`, `GET /payments` listed whole booking ids and `GET /passenger-messages` the names. Our server booked and cancelled with that `Host` too.
+  - These were requests as a browser would send them, not a real browser. Some browsers may ask the user before a page may reach this machine.
+- **Attack:** Someone who runs this on their laptop opens a bad web page. The page reads the list of payments and cancels every booking in it.
+- **Suggested fix:** Answer only if `Host` is `127.0.0.1`, `localhost` or the name in the Compose network, and take `/pay` only as `application/json`. On our server, a list of allowed hosts from the settings stops the same trick. Never deploy the simulated provider, as
+  `docs/STATE.md` says. Its code is in the server's image, but does nothing there unless it is started.
+- **Re-tested:** not yet
+
+### SEC-038: a few thousand requests stop the simulated provider, and it forgets every payment
+
+- **Severity:** Low (does not apply once deployed, if a real provider takes its place)
+- **Status:** open
+- **Location:** `simulated/outside.ts` lines 28, 36 and 57
+- **Evidence:** It keeps every order for ever, with a `bookingId` of any length. A long one makes its message larger than the 4,096 bytes that our server takes, so the server says 413, and the provider repeats that for ever, in up to
+  10 copies. With fewer than 1,500 such orders it used a whole processor, and `GET /health` had no answer after 20 s. Docker showed `unhealthy`, but does not restart it for that. Separately, about 55,000 orders in 28 s
+  ended it with `JavaScript heap out of memory`. Docker started it again, and it had forgotten all payments that our server had not heard of. Our own server kept booking in 15 ms. 14 broken bodies and
+  12 odd requests did not crash it.
+- **Attack:** A web page or a program on this laptop sends such orders. Payments get lost, and refunds and messages have to wait until somebody restarts the provider.
+- **Suggested fix:** Take only a `bookingId` of at most 100 characters, keep only the fields that are needed, and stop repeating after a 4xx answer. Say no (503) above some thousand orders.
+- **Re-tested:** not yet
+
+### SEC-039: a new server on old tables cancels paid bookings without a refund
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `src/bookings.ts` lines 155 to 163, `src/server.ts`
+- **Evidence:** Since `74fb762` the database writes the refund, and the server relies on it without checking that migration 0009 is there. The server of that commit, on tables up to 0008, cancelled a paid booking with a 200, and wrote no refund and no message.
+  Applying 0009 and cancelling again did not repair it. With 0010 this cannot happen to that extent any more: the current server got an error for every booking on tables up to 0009. The other way round is safe: the old server on
+  tables with 0009 got a 500 for cancelling, the booking stayed paid, and the new server then cancelled it with one refund. Compose runs the migrations first, so today it cannot happen by itself.
+- **Attack:** This is an accident, not an attack. A new version goes live before its migration, and everybody who cancels in that time loses their money without any error.
+- **Suggested fix:** Let the server and the worker check at the start that the newest migration they need has been applied, and stop if not. A query that finds cancelled bookings with a payment and no refund belongs into the regular checks.
 - **Re-tested:** not yet
 
 <!-- Format for each finding:

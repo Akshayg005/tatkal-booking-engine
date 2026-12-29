@@ -51,3 +51,7 @@ metadata:
 - Settings on PostgreSQL's command line (as in compose.yaml) win over ALTER SYSTEM. To try another value, set it on the role.
 - `LIKE '%word%'` on pg_stat_activity finds the query itself. Leave out pg_backend_pid().
 - To test signals to the worker, fork it inside a node container that shares the network of an own PostgreSQL container.
+- A trigger that searches a list is harmless for one row and not for a batch: always measure the worker's full round (100 holds) with a long line too.
+- To fill thousands of rows quickly, insert as the owner with `SET LOCAL session_replication_role=replica`, then ANALYZE. Measure as the real users.
+- Check both orders of an upgrade: old server on new tables, and new server on old tables. Frozen copies of two commits are enough.
+- For the whole Compose setup: `docker compose -p <own name>` with an override file that uses `ports: !override [...]` and another image name.

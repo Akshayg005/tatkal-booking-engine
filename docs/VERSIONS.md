@@ -23,4 +23,4 @@ docs-scout has checked it against the official documentation.
 | actions/setup-node | v7 | CI: installs Node.js | https://github.com/actions/setup-node | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | ubuntu-26.04 | runner label | CI: the machine it runs on | https://github.com/actions/runner-images | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 | Docker Compose | Tested with 5.8.1 | Local start, settings from `.env` | https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/ | 2026-12-29 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
-| Docker Engine | 25 or later | Local start; `start_interval` needs 25 | https://docs.docker.com/reference/dockerfile/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
+| Docker Engine | Tested with 29.10.2 | Local start; `start_interval` needs at least 25 | https://docs.docker.com/reference/dockerfile/ | 2026-12-23 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
