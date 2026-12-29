@@ -1,6 +1,8 @@
 // Each kind of work has database connections of its own (0024), and whoever gets none in time hears "busy", never an error 500.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import net from 'node:net';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Pool } from 'pg';
@@ -15,17 +17,19 @@ async function setUp(t: TestContext, berths = 5) {
   const app = buildApp({ pools, logger: false, paymentSecret: PAYMENT_SECRET });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B'], berths });
+  const full = await addTrain({ stations: ['A', 'B'], berths: 0 });
   const buy = async (key: string = randomUUID(), change: object = {}) => app.inject({
     method: 'POST', url: '/bookings', headers: { 'idempotency-key': key },
     payload: { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha', ...change },
   });
   const answers = {
     sales: async () => (await buy()).statusCode,
+    joining: async () => (await buy(randomUUID(), { train: full, waitlist: true })).statusCode,
     buyers: async () => (await app.inject({ method: 'GET', url: `/bookings/${randomUUID()}` })).statusCode,
     payments: async () => (await sendPayment(app, { paymentId: randomUUID(), bookingId: 'unknown', amountPaise: 1 })).statusCode,
     health: async () => (await app.inject({ method: 'GET', url: '/health' })).statusCode,
   };
-  return { app, pools, train, buy, answers };
+  return { app, pools, train, full, buy, answers };
 }
 
 /** Takes every connection of a pool, and gives them back afterwards. */
@@ -38,17 +42,34 @@ async function whileFull(pool: Pool, use: () => Promise<void>): Promise<void> {
   }
 }
 
-for (const full of ['sales', 'buyers', 'payments', 'health'] as const) {
+for (const full of ['sales', 'joining', 'buyers', 'payments', 'health'] as const) {
   test(`when the connections for ${full} are all in use, everything else goes on`, async (t) => {
     const { pools, answers } = await setUp(t);
-    const normal = { sales: 201, buyers: 404, payments: 200, health: 200 };
+    const normal = { sales: 201, joining: 201, buyers: 404, payments: 200, health: 200 };
     await whileFull(pools[full], async () => {
       for (const kind of Object.keys(normal) as (keyof Pools)[]) {
-        assert.equal(await answers[kind](), kind === full ? 503 : normal[kind], kind);
+        const refused = kind === full || (full === 'sales' && kind === 'joining'); // Only who found no berth joins the line.
+        assert.equal(await answers[kind](), refused ? 503 : normal[kind], kind);
       }
     });
   });
 }
+
+test('sixty people who wait for their turn to join a line keep nobody from reading or cancelling a booking', { timeout: 10_000 }, async (t) => {
+  const { app, pools, full, buy } = await setUp(t);
+  const mine = await Promise.all(Array.from({ length: 5 }, async () => (await buy()).json<Booking>().id));
+  await asOwner(async (slow) => {
+    await slow.query('BEGIN');
+    await slow.query("SELECT take_turn((SELECT id FROM runs WHERE train_number = $1), 'SL')", [full]);
+    const joining = Array.from({ length: 60 }, () => buy(randomUUID(), { train: full, waitlist: true }));
+    while (pools.joining.waitingCount < 5) await sleep(1);
+    const answers = await Promise.all(mine.flatMap((id) => [app.inject({ method: 'GET', url: `/bookings/${id}` }), app.inject({ method: 'POST', url: `/bookings/${id}/cancel` })]));
+    assert.ok(pools.joining.waitingCount > 0, 'nobody was waiting any more');
+    assert.deepEqual(new Set(answers.map(({ statusCode }) => statusCode)), new Set([200]));
+    await slow.query('ROLLBACK');
+    await Promise.all(joining);
+  });
+});
 
 test('a buyer who gets no connection in time hears that they can ask again, and when', async (t) => {
   const { pools, buy } = await setUp(t);
@@ -79,6 +100,16 @@ test('a database that cannot be reached is an error of ours, and not "busy"', as
     payload: { train: '99001', date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha' },
   });
   assert.equal(answer.statusCode, 500);
+});
+
+test('a database that takes too long to let a new connection in is "busy", because it has done nothing yet', async (t) => {
+  const silent = net.createServer(() => undefined); // Takes the call and says nothing, as an overloaded machine does.
+  silent.listen(0, '127.0.0.1');
+  await once(silent, 'listening');
+  const app = appForTest(t, `postgres://booking_app:none@127.0.0.1:${(silent.address() as net.AddressInfo).port}/none`);
+  t.after(() => silent.close());
+  const answer = await app.inject({ method: 'GET', url: `/bookings/${randomUUID()}` });
+  assert.deepEqual([answer.statusCode, answer.json<{ error: string }>().error], [503, 'busy']);
 });
 
 test('everybody who asks about the health at the same moment shares one question to the database', async (t) => {

@@ -3,7 +3,7 @@ import { Busy } from './db.ts';
 
 const RETRY_FOR = 1000; // Milliseconds. No new try starts later than this.
 // A shutdown cuts off whatever takes 5 seconds (SEC-013). So no step starts that could end later: 4.9 seconds, minus the longest time that the limits in db.ts allow it.
-const LAST_START = { sales: 2_900, buyers: 1_900 };
+const LAST_START = { sales: 2_900, joining: 1_900 };
 export const HOLD_SECONDS = 300; // How long a buyer has to pay, unless the settings say otherwise (0016).
 
 export interface NewBooking {
@@ -88,7 +88,7 @@ export async function book(
   while (performance.now() < deadline) {
     if (result === 'just_sold') result = await attempt('random');
     else if (result === 'sold_out' && wanted.waitlist) {
-      checkTime('buyers');
+      checkTime('joining');
       const answer = await joinLine(line, journey, wanted, key);
       // Without a place in line, a berth has become free. Joining may have used up the time, and others want that berth too, so there is time for several tries
       // again. checkTime() still ends everything in good time.

@@ -60,3 +60,6 @@ metadata:
 - Measure promotions with many stops too: the number of short journeys per freed berth counts, not the length of the line.
 - `createdb -T` does not copy the rights on the database, so temporary tables are allowed again in the copy. Do not report that.
 - Never run the load and a stand-in server in the same process: the stand-in gets slow, and the program under test looks broken.
+- Limits that refuse early need a test with few connections, not only with thousands: 60 were enough to shut everybody out. Run the same flood on the
+  version before, to see whether a change made it worse.
+- To test an own database that freezes: `docker pause` and `docker unpause` on the own container.

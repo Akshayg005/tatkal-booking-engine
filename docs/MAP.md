@@ -11,7 +11,7 @@ once, and a benchmark compares five ways to handle the race.
 **Gate 3** turns a booking into a hold that must be paid in time: holds with a price and a deadline,
 payments that confirm them, a worker that ends overdue holds, pays refunds back and tells passengers, simulated programs outside, and a waitlist.
 
-**Gate 4, being built,** is about 100,000 people in one minute. Built so far: sales, other requests of buyers, payments and `/health` have database connections of their own, and
+**Gate 4, being built,** is about 100,000 people in one minute. Built so far: sales, joining a waitlist, other requests of buyers, payments and `/health` have database connections of their own, and
 whoever gets none in time hears a clear "busy" ([0024](decisions/0024-one-process-and-separate-pools.md)). Planned, with links to the code as it is built:
 
 - **A waiting room in front of holds:** everybody gets a number, and the server lets in as many per second as the database can handle ([0022](decisions/0022-waiting-room.md)).
@@ -50,8 +50,8 @@ flowchart LR
 | The rule that one request makes at most one booking | [0003-one-booking-per-key.sql](../migrations/0003-one-booking-per-key.sql) |
 | Prices and holds | [0004-holds.sql](../migrations/0004-holds.sql) |
 | Payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql), [0007-unreadable-payments.sql](../migrations/0007-unreadable-payments.sql) |
-| The rules that a hold ends exactly once, and that a payment is never both used and refunded | The newest version of the steps is in [0010-waitlist.sql](../migrations/0010-waitlist.sql), the rule for refunds in [0008-worker-user.sql](../migrations/0008-worker-user.sql), and more rules in [0009-cancelling-pays-back.sql](../migrations/0009-cancelling-pays-back.sql): cancelling a paid booking writes its refund, and the worker can only let holds expire |
-| Waitlist | [0010-waitlist.sql](../migrations/0010-waitlist.sql): the place in line. [0011-shorter-turns.sql](../migrations/0011-shorter-turns.sql): the turn, and who gets a freed berth. [0012-only-known-classes-in-line.sql](../migrations/0012-only-known-classes-in-line.sql) |
+| The rules that a hold ends exactly once, and that a payment is never both used and refunded | The newest version of the steps is in [0010-waitlist.sql](../migrations/0010-waitlist.sql), the rule for refunds in [0013-find-by-id.sql](../migrations/0013-find-by-id.sql), and more rules in [0009-cancelling-pays-back.sql](../migrations/0009-cancelling-pays-back.sql): cancelling a paid booking writes its refund, and the worker can only let holds expire |
+| Waitlist | [0010-waitlist.sql](../migrations/0010-waitlist.sql): the place in line. [0011-shorter-turns.sql](../migrations/0011-shorter-turns.sql): the turn, and who gets a freed berth. [0012-only-known-classes-in-line.sql](../migrations/0012-only-known-classes-in-line.sql). The newest version of who gets a freed berth is in [0013-find-by-id.sql](../migrations/0013-find-by-id.sql) |
 | Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns are in [0006-worker.sql](../migrations/0006-worker.sql), and its database user is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
 | Payment provider and messages to passengers, both simulated in one program | [outside.ts](../simulated/outside.ts); [start.ts](../simulated/start.ts) starts it with its settings |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |

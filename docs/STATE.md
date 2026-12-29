@@ -30,8 +30,9 @@
   The length of a line no longer matters for freeing a berth. Holds of many trains that are over at the same moment are ended together, and a class whose holds cannot be ended, or
   only slowly, does not hold up the other trains (SEC-035, SEC-040, SEC-041).
   The server and the worker refuse to run on tables that are older than their version, and the server and the simulated provider answer only under their own names.
-  The security audit and the adversary have finished with it. The fixes for SEC-040 and SEC-041 still need their re-test. The demos are ready.
-- Gate 4, built so far: database connections of their own for sales, other requests of buyers, payments and `/health` (SEC-003), `503` with `busy` instead of an error 500 when
+  Finding a booking or a job by its id no longer reads all holds, everybody in line or all open jobs when PostgreSQL's statistics are from before the rush.
+  The security audit and the adversary have finished with it. The demos are ready.
+- Gate 4, built so far: database connections of their own for sales, joining a waitlist, other requests of buyers, payments and `/health` (SEC-003, SEC-042), `503` with `busy` instead of an error 500 when
   none is free, and a sale that is stuck no longer holds up other buyers.
   The load tool `npm run rush` plays the crowd, and its own tests check it against servers with known delays.
   Next: a rush without a waiting room, the waiting room, and then only what the profile shows.
@@ -55,6 +56,10 @@
 - **A clock that is set back:** the order of events comes from the database's clock (0018), so a later event of a booking can then carry the lower id. Keep that clock in step gradually, never by jumps.
 - **Waitlist after departure:** nothing checks when a train leaves, so whoever is still in line then stays `waiting`.
 - **Gate 4, the lock of the waitlist:** freeing berths of the same class on the same train takes turns (0020). Measure it when many holds end together. If a buyer's unfinished sale is in the way, cancelling waits for it, and gives up after 2 seconds without having changed anything.
+- **Gate 4, floods of one kind (SEC-042):** whoever keeps 50 requests waiting for one kind of work still shuts out others who want the same: 60 connections that read unknown ids, or that
+  book a full train. That takes a limit for each client, which needs the real address first (SEC-015), and for holds also the waiting room (0022).
+- **Many classes that are blocked at once:** the worker finds out about each blocked class by waiting 2 seconds for it. With 40 classes blocked for the first time, another class waited 84 seconds. Blocking them takes
+  access to the database. A shorter wait for the worker could help, but in a rush of people who join a line it also has to wait for its turn, so measure it first.
 - **Gate 4, limits per user (SEC-018):** one client can take every berth on a train, or fill its waitlist. Holds make this worse, because they cost nothing and can be
   renewed. It needs a limit on the active holds and places in line of each user, and on the length of a line, here or at sign-in (Gate 6), and before anything is deployed.
 - **Gate 6, sign-in (SEC-017):** anyone who has a booking's id can read and cancel it, even after it was paid.

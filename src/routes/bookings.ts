@@ -59,11 +59,11 @@ const REFUSALS: Record<BookingRefusal, { status: number; message: string }> = {
   key_reused: { status: 422, message: 'This key was used for a different booking. Use a new key for every booking.' },
 };
 
-export function addBookingRoutes(app: FastifyInstance, { sales, buyers }: Pools, holdSeconds?: number): void {
+export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers }: Pools, holdSeconds?: number): void {
   app.post<{ Body: NewBooking; Headers: { 'idempotency-key': string } }>('/bookings', {
     schema: { querystring: NO_FIELDS, headers, body: newBooking, response: { 201: booking } }, preHandler: refuseWhenBusy(sales),
   }, async (request, reply) => {
-    const result = await book(sales, request.body, request.headers['idempotency-key'], { holdSeconds, line: buyers });
+    const result = await book(sales, request.body, request.headers['idempotency-key'], { holdSeconds, line: joining });
     if (typeof result !== 'string') return reply.code(201).send(result);
     const { status, message } = REFUSALS[result];
     return reply.code(status).send({ error: result, message });

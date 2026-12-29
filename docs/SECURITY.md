@@ -57,6 +57,13 @@ has no finding:
   The run ended without problems, and the service's containers did not restart.
 - With the port of its database taken just before the start, it stopped with an error and left no container and no volume. If the container's name is taken, the other container stays. On Windows, a server ends when the program that started it is killed.
 - `.dockerignore` keeps `chaos/` out of the image, and `simulated/start.ts` does not use the options that were added for the chaos run.
+Sixteenth audit: 2026-12-30, on commits `a08522f` (connections for each kind of work) and `44e83e7` (ending holds of many trains together), in a PostgreSQL container of its own. It re-tested SEC-003, SEC-040 and SEC-041, and added SEC-042.
+Checked without a finding:
+- A payment message without a valid signature never needs a database connection: 16,411 of them in 10 s left the 40 real ones untouched, at 21 ms or less.
+- A sale that waits for a stuck one gives up after 0.2 s and takes another berth. All 9 connections were kept, and none had an open transaction or a lock, also when every free berth was stuck. Nothing was sold twice. A repeat with the key
+  of the stuck sale got `just_sold`, and its own booking once that was saved.
+- Migration 0012 removed 20,000 invented lines, and `take_turn()` now refuses every class but the four.
+- "busy" tells a client only that many requests are waiting. Nothing has been saved then, and repeating with the same key is safe.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -103,7 +110,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-003: anyone can make the server query the database, without limit, through /health
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/routes/health.ts` line 14, `src/db.ts` lines 8 and 9
 - **Evidence:** Every `GET /health` runs a query on the same 10 connections that bookings will use, with no rate limit.
   300 requests at once all answered 200, but the slowest took 1.1 s for the client (235 ms inside the server), against
@@ -124,6 +131,8 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Gate 3, step 2:** 2026-12-29, still open, with the same rating. Payments share the 10 database connections with everybody else. With 1,500 bookings waiting, all of 5
   payment messages still got a 200. With 4,000 waiting, two of 5 got a 500 after 2 s. The provider must then try again, and if the deadline passes meanwhile, a buyer who
   paid in time gets a refund instead of the berth. When Gate 4 settles overload, keep some connections for payments.
+- **Re-tested:** 2026-12-30, sixteenth audit, fixed. `/health` has a connection of its own, and everybody who asks at the same moment shares one question: 19,293 answers cost at most 255 queries. With 1,000 connections asking, all 66,499 answers were 200, and
+  bookings, payments and cancellations took 18 ms or less. It does not get stuck on an old answer: with the database frozen, nobody got a 200, and the 503 came after 2.5 s at most. The first 200 came at once when the database was back.
 
 ### SEC-004: container logs grow without limit
 
@@ -864,7 +873,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-040: on a train with many stops, short journeys stop the end of holds in one class
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/jobs.ts` lines 4 and 45 to 51, `migrations/0011-shorter-turns.sql`, function `give_to_the_line()`
 - **Evidence:** One berth that was held for the whole trip can serve a short journey between every two stops. On a train with 40 stops, one round of 72 holds has to give out 2,808 berths, and that takes more than the 2 s that a statement may take. All
   tries failed, nothing was saved, and the next try takes the same holds. On empty tables, with two processors, 72 overdue holds took 0.4 to 0.5 s with 10 stops, 1.0 to 1.5 s with 20, and 1.9 to 2.0 s with 30. With 40 and 60 stops, every try failed. With other
@@ -872,17 +881,42 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Attack:** A script holds all berths of a class for the whole trip, and joins its line with 2,808 short journeys, which takes less than half a minute. When the holds are over, no unpaid berth of that class is ever free again.
 - **Suggested fix:** After a round that fails, try half as many holds the next time, down to one. With 40 stops, 10 holds a round worked (at most 1.5 s), and so did one. With 100 stops, 10 failed, and one hold a round worked except for one try of 16.
   The limits per user and per line (SEC-018) make it harder as well.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-30, sixteenth audit, fixed. With 40 stops, 72 holds and 2,808 short journeys in line, all had ended after 11.3 s, and 100 holds with 3,900 after 16.3 s. With 100 stops and 7,128 journeys it is slow but goes on: 32 of 72 had ended after 46 s.
+  Somebody can make the worker go class by class on purpose, but it costs the others little. With a new class of this kind every 9 s, the holds of 66 other trains ended after 1.1 s in the middle and 4.7 s at worst. In that mode, 500 classes took 2.7 s
+  instead of 0.1 s.
 
 ### SEC-041: beside many classes that fail, one that failed once waits too long
 
 - **Severity:** Low
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/jobs.ts` line 42
 - **Evidence:** Classes that have failed are tried in the order of their oldest deadline. Each failure takes 2 s, and each class comes back after a minute at the latest. So about 30 failing classes fill the whole minute. While `booking_app` kept the turns of 40
   classes, a class that had failed only once had not ended its holds after 88 s. With 20 it took 2 s. A class that has never failed took less than a second in both cases, but when the failing ones are new as well, each of them first costs 2 s.
 - **Attack:** Someone who can run SQL as the server keeps the turns of 40 classes, or uses SEC-040 on 40 classes. Then a class that once had bad luck keeps its unpaid berths blocked, although nothing is wrong with it any more.
 - **Suggested fix:** Among classes that have failed, take the one whose last try is the longest ago, not the one with the oldest deadline. Then each of them gets its turn. Not tested.
+- **Re-tested:** 2026-12-30, sixteenth audit, fixed as it was reported. Beside 40 classes that had failed for minutes, one that had failed before ended its holds 4.2 s after its turn was free, and one that had never failed after 3.8 s at most.
+  What is left is the first round. If all 40 are blocked for the first time, each costs 2 s, so another class waited 84 s, and one that failed right after them another 81 s. That needs SQL access as `booking_app`. With `lock_timeout` at 200 ms for the
+  worker, as the sales already have it, both took less than 9 s.
+
+### SEC-042: sixty connections of one client keep everybody from cancelling, reading or booking
+
+- **Severity:** Medium (High once deployed)
+- **Status:** open
+- **Location:** `src/db.ts` lines 36 to 41 and 53 to 57, `src/routes/bookings.ts` lines 64 to 78
+- **Evidence:** Each kind of work now has a few connections, and once 50 requests wait for them, the next one is refused at once. So whoever keeps 50 waiting shuts out everybody else. During each flood, 40 other requests of each kind were sent, for other
+  trains:
+
+  | Flood | Before, `5e5d14e` | Now |
+  |---|---|---|
+  | 60 connections join one line | all reads and cancellations 200, 132 ms at most | **all 40 reads and all 40 cancellations 503** |
+  | 60 connections read unknown ids | all 200, 96 ms at most | 34 of 40 reads and 37 of 40 cancellations 503 |
+  | 60 connections book a full train | not measured | 36 of 40 bookings on another train 503 |
+
+  With 30 connections joining, everything still worked. Payments and `/health` were never affected. Joining a line uses the same 4 connections as cancelling and reading, and takes turns, so it is the slowest work in the smallest place. No attack is
+  needed: many people who join a line in the rush do the same.
+- **Attack:** One client keeps 60 connections busy with joining a line that nobody else cares about. As long as it goes on, nobody can cancel a booking or see its status, on any train.
+- **Suggested fix:** Give joining a line connections of its own. Tried in a throwaway copy with 2 of them: with 60 and with 300 connections joining, every read and cancellation got a 200, in 181 ms at most. Against floods of the same kind only a limit for each client
+  helps, such as at most 5 waiting requests per address, for which the real address must be known first (SEC-015).
 - **Re-tested:** not yet
 
 <!-- Format for each finding:

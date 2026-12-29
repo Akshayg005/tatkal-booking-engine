@@ -25,7 +25,8 @@ export function createPool(databaseUrl: string, { max = 10, wait = 2_000, statem
 /** Connections of their own for each kind of work, so that none can starve the others (0024). */
 export interface Pools {
   sales: Pool; // Finding and holding a berth.
-  buyers: Pool; // Reading, cancelling, joining the waitlist.
+  joining: Pool; // Joining the waitlist, which waits for the turn (0020).
+  buyers: Pool; // Reading and cancelling.
   payments: Pool;
   health: Pool;
 }
@@ -33,8 +34,10 @@ export interface Pools {
 /** The sizes are starting points. The measurements of Gate 4 decide. */
 export function createPools(databaseUrl: string): Pools {
   return {
-    // A sale that waits for another one tries a different berth instead. Those who cancel or join the line have to wait for their turn, so they have no such limit.
+    // A sale that waits for another one tries a different berth instead. Those who cancel or join a line have to wait for their turn, so they have no such limit.
     sales: createPool(databaseUrl, { max: 8, wait: 500, statement: 1_000, lock: 200 }),
+    // Everybody who joins the same line waits for the same turn. More connections would only wait together, and people who read or cancel must not wait with them (SEC-042).
+    joining: createPool(databaseUrl, { max: 2, wait: 500 }),
     buyers: createPool(databaseUrl, { max: 4, wait: 500 }),
     payments: createPool(databaseUrl, { max: 3 }),
     health: createPool(databaseUrl, { max: 1 }),
@@ -44,9 +47,12 @@ export function createPools(databaseUrl: string): Pools {
 /** Too much is going on. The request can be sent again as it is. */
 export class Busy extends Error {}
 
-/** True if a request got no turn, as opposed to a database that cannot be reached or that fails. */
+// What pg says when no connection became free in time, and when a new one could not be opened in time.
+const NO_CONNECTION = ['timeout exceeded when trying to connect', 'Connection terminated due to connection timeout'];
+
+/** True if a request got no turn, as opposed to a database that refuses us or that fails. Nothing was done, so the request can be sent again. */
 export function isBusy(error: unknown): boolean {
-  return error instanceof Busy || (error instanceof Error && error.message === 'timeout exceeded when trying to connect'); // From pg: no connection became free.
+  return error instanceof Busy || (error instanceof Error && NO_CONNECTION.includes(error.message));
 }
 
 /** Refuses a request at once if this many are waiting for a connection already. Joining them would only make everybody wait longer. */

@@ -33,12 +33,15 @@ Node runs our code on one thread. Do we need more threads or processes for the r
 | Pool | Connections | Used for |
 |---|---|---|
 | Sales | 8 | Finding and holding a berth |
-| Buyers | 4 | Reading, cancelling, joining the waitlist |
+| Joining | 2 | Joining the waitlist |
+| Buyers | 4 | Reading and cancelling |
 | Payments | 3 | Payment messages |
 | Health | 1 | `/health`, which shares one question between everybody who asks at the same moment |
 
-These sizes are starting points, and the measurements decide.
+That is at most 18 connections for one server. PostgreSQL allows 100, and the worker has a pool of its own. These sizes are starting points, and the measurements decide.
 
+- **Joining a line waits for its turn** (0020), so it is the slowest work of all. At first it shared the four connections of the buyers. Then 60 people who joined one line were enough to
+  refuse every reading and every cancellation, on any train (SEC-042). More than two connections would not help those who join the same line, because only one of them can have the turn.
 - **A sale waits at most 0.2 seconds for another one** (`lock_timeout`), and then tries a random berth, as after a lost race (0014). Today, one sale that is stuck holds
   up everybody who wants the same berth, until they get an error after 2 seconds. Only the sales pool has this limit: whoever cancels or joins the waitlist has to wait for their turn.
   A copy of a request that is still being saved waits for the original in the same way. It goes on trying for a second, and then gets the same booking or `just_sold`, which

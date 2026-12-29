@@ -31,7 +31,7 @@ export const DEAD_DATABASE_URL = 'postgres://booking:secret-password@127.0.0.1:1
 export const withNewKey = () => ({ 'idempotency-key': randomUUID() });
 
 /** One pool for everything, for tests that need it in their own hands. */
-export const allFrom = (pool: Pool): Pools => ({ sales: pool, buyers: pool, payments: pool, health: pool });
+export const allFrom = (pool: Pool): Pools => ({ sales: pool, joining: pool, buyers: pool, payments: pool, health: pool });
 
 /**
  * Connections on which a sale waits for another one until PostgreSQL gives up after 2 seconds, and not only for 0.2 seconds. For tests in which several
