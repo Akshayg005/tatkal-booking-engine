@@ -42,3 +42,8 @@ For each of the 2-3 options: cost, failure mode, and what we would measure.
 - [0013: Buyers race on the database rule, and the loser tries again](0013-races-rule-and-retry.md)
 - [0014: After a lost race, the server tries a random free berth for up to one second](0014-retry-with-a-random-free-berth.md)
 - [0015: Every booking request carries a key, which is stored on the booking](0015-idempotency-key-on-the-booking.md)
+- [0016: A hold is a booking with a deadline of five minutes, and a worker ends it](0016-holds-with-a-deadline.md) (provisional)
+- [0017: Payment messages are signed, and each payment is stored once](0017-payment-messages.md) (provisional)
+- [0018: Events are saved with the change they report, in an outbox](0018-events-through-an-outbox.md) (provisional)
+- [0019: The outbox is also the job queue, and one worker program empties it](0019-jobs-in-a-postgresql-table.md) (provisional)
+- [0020: A freed berth goes to the first in line whose whole journey fits](0020-waitlist-first-who-fits.md) (provisional)

@@ -22,9 +22,10 @@ safety run, the reviews and the sign-off. Gates 0 and 1 are signed off.
 
 ## Next
 
-- Safety run for the other three ways, about an hour: `npm run bench -- --tries 1000000 --fast-saves run-lock version serializable`. Then
-  complete table 2 in BENCHMARKS.md.
-- adversary, reviewer, docs-scout and security-auditor look at Gate 2, including SEC-013, and what they find is fixed.
+- Safety run: no berth sold twice in a million tries for each of the five ways. Many of those tries only found "sold out", so more are
+  running until each way has gone for a berth a million times. Then complete table 2 in BENCHMARKS.md.
+- adversary and security-auditor look at the fixes once more. reviewer and docs-scout are done.
+- Gate 3 may start meanwhile with the provisional records 0016 to 0020. Akshay accepts or changes each one, and the code follows.
 - Gate 2 sign-off by Akshay.
 
 ## To settle in later gates

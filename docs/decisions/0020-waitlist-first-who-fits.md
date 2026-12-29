@@ -1,0 +1,43 @@
+# 0020: A freed berth goes to the first in line whose whole journey fits
+
+- **Date:** 2026-12-29
+- **Gate:** 3
+- **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
+
+## Question
+
+Promoting first-in, first-out (I4) is simple if everybody wants the whole trip. Here Ravi waits first, for stops 0 to 3, and Meera
+is behind him, for stops 1 to 2. Berth 7 becomes free, but only from stop 1 to 2. Who gets it?
+
+## Options
+
+| Option | Cost | Failure mode | What we would measure |
+|---|---|---|---|
+| The first who fits: Meera, because Ravi cannot use it | The queue is searched from the front | A long journey can wait for ever while short ones pass by | People passed over; empty berths |
+| Strictly the first: nobody, until Ravi can be served | Simplest | The berth stays empty, although somebody wants it | Empty berths while people wait |
+| A queue for every pair of stations | Many short queues | It is not clear which queue goes first, so "first" loses its meaning | Same |
+
+## Decision
+
+The first who fits. I4 then means: **a freed berth never goes to somebody while an earlier person, for the same train, day and
+class, could have used it.** New buyers come after everybody who is waiting.
+
+- **Joining:** `POST /bookings` with `"waitlist": true`. If the train is sold out, the row is saved with the status `waiting` and no
+  berth. Id, key and cancelling work as for any booking.
+- **Promotion is part of freeing.** Cancelling or expiring a booking gives its berth to the next person in the same transaction, so
+  nobody sees it free in between. One freed berth can serve several short journeys.
+- **One at a time.** Joining and freeing take turns, with a lock for each train run and class. Otherwise somebody could join just
+  after the worker looked at an empty queue, and wait while a berth is free. The lock is a statement of its own, because a statement
+  sees only what was saved before it started: the look must start after the wait. Ordinary buyers do not take this lock.
+- **The place in line** is a number, given out under that lock. A clock could give two people the same time.
+- **A promoted person gets a hold,** not a booking, and a message (0018). They have 30 minutes to pay, because they may not be
+  looking at their phone. If they do not pay, the berth goes to the next one, and they are out of the line.
+
+## Akshay's reasoning
+
+Not given yet.
+
+## What would change my mind
+
+People with long journeys are passed over many times, or berths stay unpaid for the 30 minutes too often. Paying when joining, with
+a refund for everybody who is never promoted, would solve the second one.
