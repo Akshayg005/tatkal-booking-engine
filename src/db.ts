@@ -11,3 +11,12 @@ export function createPool(databaseUrl: string): Pool {
     query_timeout: 2500, // ...and we stop waiting if PostgreSQL itself has gone quiet.
   });
 }
+
+/** An "error" event that nobody listens to stops the whole process, so listen on every connection. */
+export function surviveLostConnections(pool: Pool, tell: (reason: string) => void): void {
+  pool.on('connect', (client) => {
+    client.on('error', (error) => tell(error.message));
+  });
+  // The pool repeats the error for idle connections. It was told above.
+  pool.on('error', () => undefined);
+}

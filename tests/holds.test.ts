@@ -138,7 +138,7 @@ test('I2, I6: a transaction that began in time cannot confirm or cancel a hold a
     await sleep(550);
     for (const late of ['confirmed', 'cancelled']) assert.equal((await step(client, id, late)).rowCount, 0, late);
     await client.query('COMMIT');
-    assert.equal((await findBooking(pool, id))?.status, 'expired');
+    assert.equal((await findBooking(pool, id))?.status, 'held'); // Until it is ended.
   });
 });
 
@@ -156,22 +156,24 @@ test('a buyer has the time from the settings to pay, and sees the price of the w
   assert.deepEqual(rows, [{ seconds: 77 }]);
 });
 
-test('after the deadline the buyer sees "expired", whatever they ask, but the berth is free only once the hold is ended', async (t) => {
+test('after the deadline every answer says "held" with a deadline in the past, and "expired" only once the hold is ended', async (t) => {
   const { pool, wanted } = await setUp(t);
   const app = buildApp({ paymentSecret: PAYMENT_SECRET, pool: createPool(DATABASE_URL), logger: false, holdSeconds: OVER });
   t.after(() => app.close());
   const headers = withNewKey();
   const ask = () => app.inject({ method: 'POST', url: '/bookings', headers, payload: wanted });
   const { id } = (await ask()).json<Booking>();
-  for (const answer of [
+  const answers = async () => [
     await ask(), await app.inject({ method: 'GET', url: `/bookings/${id}` }),
     await app.inject({ method: 'POST', url: `/bookings/${id}/cancel` }),
-  ]) {
-    const seen = answer.json<Booking>();
-    assert.deepEqual({ id: seen.id, status: seen.status, deadline: seen.holdExpiresAt }, { id, status: 'expired', deadline: undefined });
+  ].map((answer) => answer.json<Booking>());
+  for (const seen of await answers()) {
+    assert.deepEqual([seen.id, seen.status], [id, 'held']);
+    assert.ok(Date.parse(seen.holdExpiresAt ?? '') <= Date.now()); // So a client can tell that the decision is still open.
   }
   assert.equal(await book(pool, wanted, randomUUID()), 'sold_out');
   await step(pool, id, 'expired');
+  for (const seen of await answers()) assert.deepEqual([seen.id, seen.status, seen.holdExpiresAt], [id, 'expired', undefined]);
   assert.equal(typeof await book(pool, wanted, randomUUID()), 'object');
 });
 

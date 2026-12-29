@@ -8,9 +8,10 @@ The table under the diagram links each box to its code. Updated at the start of 
 **Gate 2** adds many buyers at the same moment: a buyer who loses a race gets another berth, a request that is sent twice books
 once, and a benchmark compares five ways to handle the race.
 
-**Gate 3, being built,** turns a booking into a hold that must be paid in time. So far there are holds with a price and a deadline, and
-payments that confirm them. Still to come: the worker that ends overdue holds, pays refunds back and tells passengers, and the
-waitlist. **Do not deploy it without the worker:** until then an unpaid berth stays blocked after its deadline, and refunds are only written down.
+**Gate 3, being built,** turns a booking into a hold that must be paid in time. So far there are holds with a price and a deadline,
+payments that confirm them, and a worker that ends overdue holds, pays refunds back and tells passengers. Still to come: the simulated
+programs outside, and the waitlist. **Do not deploy it yet:** the one-command start does not run the worker, so there an unpaid berth stays
+blocked after its deadline, and refunds are only written down.
 
 ## Components
 
@@ -19,6 +20,9 @@ flowchart LR
   client[Client or CI] -->|hold, read, cancel,<br/>health| server[HTTP server<br/>Fastify, TypeScript]
   provider[Payment provider<br/>simulated, still to come] -->|signed messages| server
   server -->|raw SQL through pg,<br/>as a user with few rights| db[(PostgreSQL 18<br/>in Docker)]
+  worker[Worker<br/>ends holds, sends messages<br/>and refunds] -->|the same user| db
+  worker -->|refunds| provider
+  worker -->|messages| passengers[Messages to passengers<br/>simulated, still to come]
   setup[Setup step<br/>before every server start] -->|tables and a demo train,<br/>as the owner| db
 ```
 
@@ -34,6 +38,7 @@ flowchart LR
 | The rule that one request makes at most one booking | [0003-one-booking-per-key.sql](../migrations/0003-one-booking-per-key.sql) |
 | Prices and holds | [0004-holds.sql](../migrations/0004-holds.sql) |
 | The rule that a hold ends exactly once, payments, refunds and events | [0005-payments.sql](../migrations/0005-payments.sql) |
+| Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns and the check of refunds are in [0006-worker.sql](../migrations/0006-worker.sql) |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
 | Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql) |
 | Connections to the database | [db.ts](../src/db.ts) |
@@ -110,8 +115,8 @@ sequenceDiagram
   Note over S: 1 second is over: 409 just_sold
 ```
 
-From the deadline on, every answer calls the hold `expired`, although its berth is free only once the hold has been ended. Cancelling
-frees the berth at once. Cancelling again, or too late, changes nothing.
+After the deadline, a hold stays `held` until the worker has ended it, because a payment that came in time may still be on its way to the disk. Only then
+is it `expired`, and its berth free. Cancelling frees the berth at once. Cancelling again, or too late, changes nothing.
 
 ### Pay for a hold
 
@@ -138,6 +143,36 @@ sequenceDiagram
 
 The provider repeats a message until it gets 200. All three writes are in one statement, so a crash leaves either all of them or
 none, and a repeat finds out which. Cancelling a paid booking writes down its refund in the same way.
+
+### End holds, send messages and refunds
+
+Code: [worker.ts](../src/worker.ts) and [jobs.ts](../src/jobs.ts). Tests: [worker.test.ts](../tests/worker.test.ts).
+
+```mermaid
+sequenceDiagram
+  participant W as Worker
+  participant D as PostgreSQL
+  participant O as Payment provider or messages to passengers
+  loop every second
+    W->>D: end the holds that are over (up to 100 at once)
+  end
+  loop every second, apart from the other loop
+    W->>D: take up to 10 jobs that are due, and move their next try into the future
+    D-->>W: the jobs
+    par for each job
+      W->>O: the message or refund, with the job's id
+      alt yes within 5 seconds
+        O-->>W: 200
+        W->>D: done
+      else anything else
+        Note over W: log it. The job comes back by itself: after 10 seconds, then 20, up to 5 minutes
+      end
+    end
+  end
+```
+
+A worker that dies between sending and noting leaves the job as it is, so it is sent again with the same id (at least once, 0018). Several
+workers pass by each other's rows, so they never take the same job at the same moment.
 
 ### Health check
 

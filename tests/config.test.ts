@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readConfig, readSetupConfig } from '../src/config.ts';
+import { readConfig, readSetupConfig, readWorkerConfig } from '../src/config.ts';
 
 const DATABASE_URL = 'postgres://user:secret-password@db/booking';
 const PAYMENT_SECRET = 'at-least-16-characters';
@@ -44,6 +44,14 @@ test('setup needs the owner\'s address and the password of the server\'s user', 
     assert.throws(() => readSetupConfig({ ...good, APP_DATABASE_PASSWORD }), /APP_DATABASE_PASSWORD/);
   }
   assert.throws(() => readSetupConfig({ ...good, OWNER_DATABASE_URL: undefined }), /OWNER_DATABASE_URL/);
+});
+
+test('the worker needs the http address of the outside world', () => {
+  assert.deepEqual(readWorkerConfig({ DATABASE_URL, OUTSIDE_URL: 'http://outside:4000' }),
+    { databaseUrl: DATABASE_URL, outsideUrl: 'http://outside:4000' });
+  for (const OUTSIDE_URL of [undefined, '', 'outside:4000', 'file:///etc/passwd', 'not an address']) {
+    assert.throws(() => readWorkerConfig({ DATABASE_URL, OUTSIDE_URL }), /OUTSIDE_URL/, OUTSIDE_URL);
+  }
 });
 
 test('an error about a database address does not show the address, which holds a password', () => {

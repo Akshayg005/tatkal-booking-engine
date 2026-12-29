@@ -44,6 +44,20 @@ export function readSetupConfig(env: NodeJS.ProcessEnv): SetupConfig {
   };
 }
 
+export interface WorkerConfig {
+  databaseUrl: string;
+  outsideUrl: string;
+}
+
+/** The settings of the worker. */
+export function readWorkerConfig(env: NodeJS.ProcessEnv): WorkerConfig {
+  const outsideUrl = env.OUTSIDE_URL ?? '';
+  if (!/^https?:$/.test(URL.parse(outsideUrl)?.protocol ?? '')) {
+    throw new Error('OUTSIDE_URL must be the http address of the programs that receive messages and refunds.');
+  }
+  return { databaseUrl: readDatabaseUrl(env, 'DATABASE_URL'), outsideUrl };
+}
+
 function readNumber(env: NodeJS.ProcessEnv, name: string, normal: number, highest: number): number {
   const text = env[name] ?? String(normal);
   if (!/^\d+$/.test(text) || Number(text) < 1 || Number(text) > highest) {

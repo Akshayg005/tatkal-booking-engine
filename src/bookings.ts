@@ -25,19 +25,19 @@ export interface Booking {
   berth: number;
   /** What the whole journey costs. Only bookings from before Gate 3 have no price. */
   farePaise?: number;
-  /** The hold ends at this moment unless it is paid by then. Only a hold has it. */
+  /** The hold ends at this moment unless it is paid by then. Only a hold has it. If it is in the past, the outcome is not known yet. */
   holdExpiresAt?: string;
 }
 
 export type BookingRefusal = 'no_such_train' | 'no_such_journey' | 'sold_out' | 'just_sold' | 'key_reused';
 
 // Dates leave PostgreSQL as text, because pg would turn them into a moment in the server's own time zone.
-// The query around it must define a part named "booking" first. A hold is over at its deadline, even if nobody has ended it yet.
+// The query around it must define a part named "booking" first. The status is what the row says, never what the clock suggests: a payment
+// may have come in time and still be on its way to the disk, and nobody may see "expired" and later "confirmed" (0016).
 const DESCRIBE_BOOKING = `
-  SELECT k.id, CASE WHEN k.status = 'held' AND k.hold_expires_at <= now() THEN 'expired' ELSE k.status END AS status,
-    k.train_number AS train, to_char(r.departs_on, 'YYYY-MM-DD') AS date,
+  SELECT k.id, k.status, k.train_number AS train, to_char(r.departs_on, 'YYYY-MM-DD') AS date,
     f.station AS "from", t.station AS "to", b.class, b.coach, b.number AS berth,
-    k.fare_paise AS "farePaise", CASE WHEN k.status = 'held' AND k.hold_expires_at > now()
+    k.fare_paise AS "farePaise", CASE WHEN k.status = 'held'
       THEN to_char(k.hold_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "holdExpiresAt"
   FROM booking k
   JOIN runs r ON r.id = k.run_id

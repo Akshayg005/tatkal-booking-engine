@@ -94,7 +94,7 @@ test('I1, I2, I3, I6: random holds, payments, expiries and cancellations never s
           continue;
         }
         const over = chosen.state === 'over'; // Then it is too late to cancel, and the berth stays blocked until the hold is ended.
-        assert.equal((await cancelBooking(pool, chosen.id))?.status, over ? 'expired' : 'cancelled');
+        assert.equal((await cancelBooking(pool, chosen.id))?.status, over ? 'held' : 'cancelled');
         if (over) continue;
         end(chosen.id, 'cancelled');
         if (chosen.paymentId !== undefined) refunds.push(chosen.paymentId);

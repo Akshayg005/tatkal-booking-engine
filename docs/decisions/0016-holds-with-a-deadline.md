@@ -34,10 +34,15 @@ The deadline is stored, and a hold lasts five minutes. Nothing has been measured
 - **What counts is the moment in which the payment gets its turn at the booking,** not the moment in which it was sent. A payment may have to wait
   while somebody else changes the same booking, for 2 seconds at most. If the deadline passes meanwhile, the payment is late and is
   refunded (I6). The database looks at the real clock after all waiting is over, so a transaction left open cannot stretch a hold.
-- **After the deadline a hold can only expire.** It cannot be cancelled any more either, because the buyer has already seen `expired`.
+- **After the deadline a hold can only expire.** It cannot be cancelled any more either.
+- **We say `expired` only once the hold has been ended,** not as soon as the clock passes the deadline. A payment may have got its turn in time and
+  still be on its way to the disk. Ending the hold has to wait for that payment, so whoever reads `expired` can rely on it. Until then
+  the answer stays `held`, with a deadline in the past. A client that sees this should ask again a second later, and must not book anew before it
+  says `expired`, or it may end up with two bookings.
 - **A trigger allows only these steps,** whichever program asks: `waiting` to `held` or `cancelled`, `held` to `confirmed`,
   `expired` or `cancelled`, and `confirmed` to `cancelled`. The database also works out the price, and refuses a hold of more than an hour.
-- **The worker looks once a second.** Until then the berth stays blocked, but the buyer already sees `expired`.
+- **The worker looks once a second.** Until then the berth stays blocked. On our laptop every hold was ended within about a second of its deadline, also
+  when a thousand ended at the same moment (measured in `worker.test.ts`, which prints the times). If the worker is down, it takes until it is back.
 
 `POST /bookings` stays, but now it makes a hold: 201 with the status `held`, the price and the deadline. Only a payment confirms it
 (0017). A repeat with the same key gives the same row in whatever state it is by then, also `expired`. Bookings from before this

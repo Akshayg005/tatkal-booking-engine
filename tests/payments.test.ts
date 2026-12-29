@@ -216,13 +216,13 @@ for (const [name, change, end] of [
   });
 }
 
-test('a cancellation that gets its turn after the deadline changes nothing, and says that the hold has expired', async (t) => {
+test('a cancellation that gets its turn after the deadline changes nothing, and says that the hold is still to be ended', async (t) => {
   const { app, hold, saved } = await setUp(t);
   const booking = await hold(1);
   const [answer] = await whileWaiting((rival) => rival.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [booking.id]),
     () => [app.inject({ method: 'POST', url: `/bookings/${booking.id}/cancel` })], 'COMMIT', Date.parse(booking.holdExpiresAt ?? '') + 50);
   assert.equal(answer?.statusCode, 200, answer?.body);
-  assert.equal(answer.json<Booking>().status, 'expired');
+  assert.equal(answer.json<Booking>().status, 'held');
   assert.equal((await saved(booking.id)).status, 'held'); // Still to be ended by the worker.
 });
 

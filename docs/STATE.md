@@ -1,7 +1,7 @@
 # State
 
-**Gate 2, in progress.** The code is built and tested, the decisions are made, and the demos are shown. Still open: the rest of the
-safety run, the reviews and the sign-off. Gates 0 and 1 are signed off.
+**Gate 2 is built.** Its sign-off by Akshay comes together with that of the later gates. Gates 0 and 1 are signed off.
+**Gate 3, in progress**, with the provisional records 0016 to 0020.
 
 ## Done
 
@@ -17,19 +17,18 @@ safety run, the reviews and the sign-off. Gates 0 and 1 are signed off.
 - Gate 1 fixes for what adversary, reviewer and security-auditor found. The main one: buyers racing for one berth no longer get a 500.
 - Gate 2 decisions 0013 to 0015, accepted by Akshay.
 - Gate 2: a buyer who loses a race gets another free berth, a repeated request gives the same booking, and `npm run bench` compares five
-  ways to handle the race. Results in [BENCHMARKS.md](BENCHMARKS.md): the speed of all five, and a million tries each for two of them.
+  ways to handle the race. Results in [BENCHMARKS.md](BENCHMARKS.md): the speed of all five.
+- Gate 2 safety run: each of the five ways went for a berth more than a million times, and no berth was sold twice. Without the rule in the
+  database, two of the five sold berths twice.
 - Gate 2 demos: two buyers of one berth with and without the rule, ten copies of one request, and a deadlock.
 
 ## Next
 
-- Safety run: no berth sold twice in a million tries for each of the five ways. Many of those tries only found "sold out", so more are
-  running until each way has gone for a berth a million times. Then complete table 2 in BENCHMARKS.md.
-- adversary and security-auditor look at the fixes once more. reviewer and docs-scout are done.
-- Gate 3 is being built meanwhile with the provisional records 0016 to 0020. Akshay accepts or changes each one, and the code follows.
-  Built so far: holds with a price and a deadline, and payments that confirm them or are marked for a refund. Next: the worker, the
-  simulated outside world, the waitlist, the chaos run.
-- **Do not deploy before the worker exists:** nothing ends unpaid holds yet, and refunds are only written down.
-- Gate 2 sign-off by Akshay.
+- Gate 3, built so far: holds with a price and a deadline, payments that confirm them or are marked for a refund, and the worker that ends
+  overdue holds, pays refunds back and tells passengers. Next: the simulated outside world, the waitlist, the chaos run.
+- **Do not deploy yet:** the one-command start does not run the worker, because there is nobody yet to receive its messages and refunds. So
+  unpaid holds still block their berths there.
+- Akshay accepts or changes the records 0016 to 0020, and the code follows. Then the sign-off of Gates 2 and 3.
 
 ## To settle in later gates
 
@@ -50,13 +49,13 @@ safety run, the reviews and the sign-off. Gates 0 and 1 are signed off.
   get a clear "busy, try again".
 - **Gate 4, limits per user (SEC-018):** one client can take every berth on a train. Holds make this worse, because they cost nothing and can be
   renewed. It needs a limit on the active holds of each user, here or at sign-in (Gate 6).
-- **Gate 6, sign-in (SEC-017):** anyone who has a booking's id can read and cancel it.
+- **Gate 6, sign-in (SEC-017):** anyone who has a booking's id can read and cancel it, even after it was paid.
 - **Before deploying:** the database passwords and the payment secret are public in compose.yaml (SEC-020), and nothing decides yet how long passengers' names
   are kept (SEC-018).
 - **Numbers in requests:** nothing converts text from an address into a number, so ids and dates are text (0010). Give every number
   in a body a maximum, because JSON rounds huge ones.
 - **Gate 4, health under load:** `/health` shares the pool with bookings, so it reports the database as down when the pool is
-  only busy (SEC-003).
+  only busy (SEC-003). Payment messages share it too: with 4,000 bookings waiting, two of five got a 500. Keep some connections for payments.
 - **Gate 4, client addresses:** every client is logged with Docker's own address, so limits per address need `trustProxy` first (SEC-015).
 - **Gate 4, logs:** a flood of short requests can still push out older log lines (SEC-009). Needs rate limits, and storage outside the container.
 - **Gate 4, caching:** consider a Redis cache that answers queries while the database restarts. Holds and bookings (I1) must not

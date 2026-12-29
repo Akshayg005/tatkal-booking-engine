@@ -2,6 +2,7 @@ import fastify, {
   type FastifyInstance, type FastifyLoggerOptions, type FastifyReply, type FastifyRequest,
 } from 'fastify';
 import type { Pool } from 'pg';
+import { surviveLostConnections } from './db.ts';
 import { addErrorHandling } from './errors.ts';
 import { logSerializers } from './logging.ts';
 import { declareErrorAnswer, hideUndeclaredHeaders, refuseUncheckedAnswers, requireSchema } from './route-rules.ts';
@@ -35,21 +36,12 @@ export function buildApp({ pool, logger, holdSeconds, paymentSecret }: AppOption
   hideUndeclaredHeaders(app);
   refuseUncheckedAnswers(app);
   addErrorHandling(app);
-  surviveLostConnections(app, pool);
+  surviveLostConnections(pool, (reason) => app.log.error({ reason }, 'lost a database connection'));
   closeCleanly(app, pool);
   addHealthRoute(app, pool);
   addBookingRoutes(app, pool, holdSeconds);
   addPaymentRoutes(app, pool, paymentSecret);
   return app;
-}
-
-/** An "error" event that nobody listens to stops the whole process, so listen on every connection. */
-function surviveLostConnections(app: FastifyInstance, pool: Pool): void {
-  pool.on('connect', (client) => {
-    client.on('error', (error) => app.log.error({ reason: error.message }, 'lost a database connection'));
-  });
-  // The pool repeats the error for idle connections. It is logged above.
-  pool.on('error', () => undefined);
 }
 
 /** On close: finish the requests in progress, drop clients that hold us up, then close the pool. */

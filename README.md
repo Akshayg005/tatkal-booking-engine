@@ -5,8 +5,8 @@ Built with Node.js, TypeScript and PostgreSQL.
 
 **Status: Gate 3 of 7, being built.** Buyers can hold a berth for part of a journey at the same moment, repeat a request safely, read the
 booking and cancel it. A payment confirms the hold. The payment provider is
-simulated, and no real money moves. **Do not deploy it yet:** the program that frees unpaid berths, pays refunds back and tells passengers is
-the next step. The waitlist and sign-in come later. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
+simulated, and no real money moves. **Do not deploy it yet:** the worker that frees unpaid berths, pays refunds back and tells passengers is
+built, but the command below does not start it yet. The waitlist and sign-in come later. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
 simulated, on one laptop that also runs the server and the database.
 
 ## Start it
@@ -43,7 +43,7 @@ curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
 
 The answer holds the coach, the berth, the price in paise and an `id`. On a fresh start, the berth is S1-1. Its status is `held`: the
 berth is Asha's until `holdExpiresAt`, five minutes later. Only a signed message from the payment provider confirms it. That simulated
-provider and the program that ends unpaid holds are still being built, so for now an unpaid berth stays blocked after its deadline, unless
+provider is still being built, and the worker that ends unpaid holds is not started yet, so for now an unpaid berth stays blocked after its deadline, unless
 you cancel before then.
 
 The `idempotency-key` is a random UUID that the client makes for each booking it wants, and keeps secret. The keys on this page are
@@ -51,6 +51,9 @@ only examples. Send exactly the same request again: you get the same booking, no
 it worked, repeat it with the same key: after an error of ours (5xx), or no answer at all, the berth may have been sold, and
 even after "sold out" or "just sold", an earlier copy of the request may still be on its way.
 Once the booking has ended (`expired` or `cancelled`), its key keeps giving that ended booking, so a new attempt needs a new key.
+
+A booking that is still `held` although `holdExpiresAt` has passed is not decided yet: a payment may have arrived just in time. Ask again a
+second later, and don't book anew until it says `expired`.
 
 Now book the rest of the journey, from PRYJ to DDU, for someone else:
 
