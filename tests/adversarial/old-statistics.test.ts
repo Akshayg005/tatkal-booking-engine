@@ -1,0 +1,107 @@
+// PostgreSQL plans with what it last counted. In a rush that was before the rush: it then takes the index of all holds, of everybody in line or of all open jobs
+// for almost empty, and reads all of it to find one row by its id. So these tests count rows that were read, with statistics from before.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, before, test, type TestContext } from 'node:test';
+import type { Pool } from 'pg';
+import { book, cancelBooking } from '../../src/bookings.ts';
+import { createPool } from '../../src/db.ts';
+import { expireHolds, finishJob, takeJob } from '../../src/jobs.ts';
+import { migrate } from '../../src/migrate.ts';
+import { recordPayment } from '../../src/payments.ts';
+import { PASSWORDS, appDatabase, withDatabase } from '../helpers.ts';
+import { DATE, addTrain, asOwner } from '../trains.ts';
+
+const DATABASE = 'booking_test_statistics';
+const EACH = 4_000; // Holds, sold berths, people in line and open jobs of other trains.
+const FEW = 200; // Every step below needs a handful of rows.
+const drop = () => asOwner((owner) => owner.query(`DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)`), 'postgres');
+
+before(async () => {
+  await drop();
+  await asOwner((owner) => owner.query(`CREATE DATABASE ${DATABASE}`), 'postgres');
+  await migrate(withDatabase(DATABASE), PASSWORDS);
+  await asOwner(async (owner) => {
+    await owner.query('CREATE SEQUENCE test_trains');
+    await owner.query('ALTER TABLE bookings SET (autovacuum_enabled = false); ALTER TABLE outbox SET (autovacuum_enabled = false)'); // Nobody else counts.
+    await owner.query("INSERT INTO trains SELECT (90000 + i)::text, 'Test Express' FROM generate_series(1, 500) i");
+    await owner.query("INSERT INTO stops SELECT number, i, chr(65 + i) FROM trains, generate_series(0, 1) i WHERE number LIKE '9%'");
+    await owner.query("INSERT INTO runs (train_number, departs_on) SELECT number, $1 FROM trains WHERE number LIKE '9%'", [DATE]);
+    await owner.query("INSERT INTO fares SELECT number, 'SL', 15000 FROM trains WHERE number LIKE '9%'");
+    await owner.query("INSERT INTO berths (train_number, class, coach, number) SELECT number, 'SL', 'S1', n FROM trains, generate_series(1, 20) n WHERE number LIKE '9%'");
+    await owner.query('SET session_replication_role = replica'); // No trigger runs, so that thousands of rows take no time.
+    const bookings = (status: string, berths: string, holdEnds: string) => owner.query(`
+      INSERT INTO bookings (train_number, run_id, class, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at, fare_paise)
+      SELECT r.train_number, r.id, 'SL', b.id, 0, 1, 'other', gen_random_uuid(), '${status}', ${holdEnds}, 15000
+      FROM runs r JOIN berths b USING (train_number) WHERE r.train_number LIKE '9%' AND b.number ${berths}`);
+    const jobs = (done: string) => owner.query(`
+      INSERT INTO outbox (kind, booking_id, next_try_at, done_at) SELECT 'booking_confirmed', id, now() + interval '1 hour', ${done} FROM bookings LIMIT ${EACH}`);
+    await bookings('expired', '<= 10', 'now()');
+    await jobs('now()');
+    await owner.query('ANALYZE');
+    await bookings('held', '<= 8', "now() + interval '30 minutes'");
+    await bookings('confirmed', 'BETWEEN 9 AND 16', 'NULL');
+    await jobs('NULL');
+    await owner.query(`
+      INSERT INTO bookings (train_number, run_id, class, from_stop, to_stop, passenger_name, idempotency_key, status, waitlist_number, fare_paise)
+      SELECT r.train_number, r.id, 'SL', 0, 1, 'other', gen_random_uuid(), 'waiting', nextval('waitlist_numbers'), 15000
+      FROM runs r, generate_series(1, 8) WHERE r.train_number LIKE '9%'`);
+  }, DATABASE);
+});
+after(drop);
+
+function openPool(t: TestContext, user: keyof typeof PASSWORDS = 'booking_app'): Pool {
+  const pool = createPool(appDatabase(DATABASE, user), { max: 1, statement: 10_000 }); // One connection, so that it is the one whose reads we ask for.
+  t.after(() => pool.end());
+  return pool;
+}
+
+/** How many entries of any index, and rows without an index, this step read. */
+async function countReads(pool: Pool, step: () => Promise<unknown>): Promise<number> {
+  const read = async () => {
+    await pool.query('SELECT pg_stat_force_next_flush()');
+    return asOwner(async (owner) => {
+      const { rows } = await owner.query<{ read: number }>(`
+        SELECT ((SELECT sum(idx_tup_read) FROM pg_stat_user_indexes WHERE relname IN ('bookings', 'outbox'))
+          + (SELECT sum(seq_tup_read) FROM pg_stat_user_tables WHERE relname IN ('bookings', 'outbox')))::integer AS read`);
+      return rows[0]?.read ?? NaN;
+    }, DATABASE);
+  };
+  const start = await read();
+  await step();
+  return await read() - start;
+}
+
+async function hold(pool: Pool, train: string, options: { waitlist?: boolean; holdSeconds?: number } = {}): Promise<string> {
+  const { waitlist = false, holdSeconds } = options;
+  const answer = await book(pool, { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha', waitlist }, randomUUID(), { holdSeconds, line: pool });
+  assert.ok(typeof answer === 'object');
+  return answer.id;
+}
+
+test('with statistics from before the rush, each step still reads only the rows that it needs', async (t) => {
+  const [app, worker] = [openPool(t), openPool(t, 'booking_worker')];
+  const train = await addTrain({ stations: ['A', 'B'], berths: 2 }, DATABASE);
+  const reads: Record<string, number> = {};
+  const over = await hold(app, train, { holdSeconds: 0 });
+  const paid = await hold(app, train);
+  const first = await hold(app, train, { waitlist: true });
+  const second = await hold(app, train, { waitlist: true });
+  const pay = (paymentId: string, bookingId: string) => recordPayment(app, { paymentId, bookingId, amountPaise: 15_000 });
+  const statusOf = async (id: string) => (await app.query<{ status: string }>('SELECT status FROM bookings WHERE id = $1', [id])).rows[0]?.status;
+
+  reads['confirm a hold'] = await countReads(app, async () => assert.equal(await pay('in-time', paid), 'confirmed'));
+  reads['end a hold and give the berth to the line'] = await countReads(worker, () => expireHolds(worker));
+  assert.deepEqual([await statusOf(over), await statusOf(first)], ['expired', 'held']);
+  reads['refund a late payment'] = await countReads(app, async () => assert.equal(await pay('late', over), 'refund'));
+  reads['cancel and give the berth to the line'] = await countReads(app, () => cancelBooking(app, paid));
+  assert.deepEqual([await statusOf(paid), await statusOf(second)], ['cancelled', 'held']);
+  let job: Awaited<ReturnType<typeof takeJob>>;
+  reads['take a refund'] = await countReads(worker, async () => { job = await takeJob(worker, 'refund'); });
+  assert.ok(job);
+  const { id } = job;
+  reads['finish a job'] = await countReads(worker, () => finishJob(worker, id));
+
+  t.diagnostic(JSON.stringify(reads));
+  assert.deepEqual(Object.entries(reads).filter(([, read]) => !(read <= FEW)), []);
+});

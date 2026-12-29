@@ -52,7 +52,7 @@ test('when enough berths become free for everybody who asked to wait, nobody is 
   }
 });
 
-test('I2: holds of 500 trains that are over at the same moment are ended within three seconds', async (t) => {
+test('I2: holds of 500 trains that are over at the same moment are ended a hundred at a time, not train by train', async (t) => {
   const worker = openPool(t, 'booking_worker');
   await asOwner(async (owner) => {
     await owner.query("INSERT INTO trains SELECT (90000 + i)::text, 'Test Express' FROM generate_series(1, 500) i");
@@ -66,11 +66,12 @@ test('I2: holds of 500 trains that are over at the same moment are ended within 
       FROM runs r JOIN berths b USING (train_number) WHERE r.train_number LIKE '9%'`);
   }, DATABASE);
   const start = performance.now();
-  while ((await expireHolds(worker)).more);
-  const seconds = (performance.now() - start) / 1_000;
+  let rounds = 1;
+  while ((await expireHolds(worker)).more) rounds += 1;
+  t.diagnostic(`${rounds} rounds, ${Math.round(performance.now() - start)} ms`);
   const { rowCount } = await worker.query("SELECT FROM bookings WHERE status = 'expired'");
   assert.equal(rowCount, 500);
-  assert.ok(seconds < 3, `it took ${seconds.toFixed(1)} s`);
+  assert.equal(rounds, 6); // The last one finds nothing. Train by train there were 501, and that took more than three seconds. A count does not depend on the machine.
 });
 
 test('I2, I4: holds of many trains that are over together are ended, and the berths go to the people in line, however long the lines are', async (t) => {

@@ -115,7 +115,7 @@ export async function takeJob(pool: Pool, kind: JobKind): Promise<Job | undefine
     SELECT t.id, t.kind, t.attempts, t.booking_id AS "bookingId", k.passenger_name AS "passengerName",
       CASE WHEN t.kind = 'berth_offered' THEN to_char(k.hold_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END AS "payBefore",
       t.payment_id AS "paymentId", p.amount_paise AS "amountPaise",
-      EXISTS (SELECT FROM bookings b WHERE b.id = p.booking_id AND b.payment_id = p.id AND b.status = 'confirmed') AS "paymentInUse"
+      EXISTS (SELECT FROM bookings b WHERE b.id = p.booking_id AND b.payment_id = p.id AND b.status || '' = 'confirmed') AS "paymentInUse"
     FROM taken t LEFT JOIN bookings k ON k.id = t.booking_id LEFT JOIN payments p ON p.id = t.payment_id`, [kind === 'refund']);
   return rows[0];
 }
@@ -158,7 +158,8 @@ function names(answer: string, eventId: string): boolean {
 }
 
 export async function finishJob(pool: Pool, id: string): Promise<void> {
-  await pool.query('UPDATE outbox SET done_at = now() WHERE id = $1 AND done_at IS NULL', [id]);
+  // With "done_at IS NULL", PostgreSQL could read the index of all open jobs instead of finding this one by its id (migration 0013).
+  await pool.query("UPDATE outbox SET done_at = now() WHERE id = $1 AND coalesce(done_at, 'infinity') = 'infinity'", [id]);
 }
 
 /**

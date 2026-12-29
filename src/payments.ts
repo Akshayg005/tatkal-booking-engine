@@ -23,8 +23,9 @@ export async function recordPayment(
       INSERT INTO payments (id, booking_id, amount_paise) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING *
     ), confirmed AS (
       -- The database skips a hold that is over, even if it ended while we waited for it (0016). Then the refund below is written.
+      -- The || '' keeps PostgreSQL from reading the index of all holds instead of finding this one by its id (migration 0013).
       UPDATE bookings k SET status = 'confirmed', payment_id = paid.id FROM paid
-      WHERE k.id = paid.booking_id AND k.status = 'held' AND k.fare_paise = paid.amount_paise
+      WHERE k.id = paid.booking_id AND k.status || '' = 'held' AND k.fare_paise = paid.amount_paise
       RETURNING k.id
     ), message AS (
       INSERT INTO outbox (kind, booking_id) SELECT 'booking_confirmed', id FROM confirmed

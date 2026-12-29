@@ -34,7 +34,7 @@ class, could have used it.** New buyers come after everybody who is waiting.
   The comments in the migrations 0008 and 0010 say that the function with the look must not be in `LANGUAGE sql`. That is too strict: it must only not
   be `STABLE`, because every statement of a `VOLATILE` function sees what was saved before it, in `LANGUAGE sql` too
   ([docs](https://www.postgresql.org/docs/18/xfunc-volatility.html)). Applied migrations are not edited, so the correction is here.
-- **The length of the line does not matter.** The search asks an index for the first person of every journey that the train offers (190 with 20 stops), and takes the
+- **The length of the line does not matter**, also when PostgreSQL has not counted it yet ([0013-find-by-id.sql](../../migrations/0013-find-by-id.sql)). The search asks an index for the first person of every journey that the train offers (190 with 20 stops), and takes the
   earliest of those who fit. Reading the line from the front took too long: with thousands in line, ending 100 holds passed the limit of 2 seconds.
 - **The database does both by itself,** in triggers, so it does not matter whether the server cancels or the worker expires. Giving out the berth runs
   with the owner's rights: neither `booking_app` nor `booking_worker` may do it, and nobody can call that function directly (0011).
