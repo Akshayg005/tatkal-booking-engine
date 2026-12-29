@@ -1,7 +1,7 @@
 # State
 
-**Gate 2 is built.** Its sign-off by Akshay comes together with that of the later gates. Gates 0 and 1 are signed off.
-**Gate 3, in progress**, with the provisional records 0016 to 0020.
+**Gates 2 and 3 are built.** Their sign-off by Akshay comes together with that of the later gates. Gates 0 and 1 are signed off.
+**Gate 4, in progress.** The records 0016 to 0024 are provisional.
 
 ## Done
 
@@ -30,7 +30,9 @@
   The length of a line no longer matters for freeing a berth, and a class whose holds cannot be ended no longer holds up the other trains.
   The server and the worker refuse to run on tables that are older than their version, and the server and the simulated provider answer only under their own names.
   Next: whatever the security audit and the adversary find in the latest changes. The demos are ready.
-- Akshay accepts or changes the records 0016 to 0020, and the code follows. Then the sign-off of Gates 2 and 3.
+- Gate 4, in this order: what needs no measurement (a stuck sale, "busy" instead of an error 500, separate connections), the load tool, a rush without a waiting room,
+  the waiting room, and then only what the profile shows.
+- Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates
 

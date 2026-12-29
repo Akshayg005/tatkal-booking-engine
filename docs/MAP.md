@@ -8,8 +8,16 @@ The table under the diagram links each box to its code. Updated at the start of 
 **Gate 2** adds many buyers at the same moment: a buyer who loses a race gets another berth, a request that is sent twice books
 once, and a benchmark compares five ways to handle the race.
 
-**Gate 3, being built,** turns a booking into a hold that must be paid in time. So far there are holds with a price and a deadline,
+**Gate 3** turns a booking into a hold that must be paid in time: holds with a price and a deadline,
 payments that confirm them, a worker that ends overdue holds, pays refunds back and tells passengers, simulated programs outside, and a waitlist.
+
+**Gate 4, being built,** is about 100,000 people in one minute. Planned, with links to the code as it is built:
+
+- **A waiting room in front of holds:** everybody gets a number, and the server lets in as many per second as the database can handle ([0022](decisions/0022-waiting-room.md)).
+- **A small memory** for the timetable and for "sold out", never for a free berth ([0023](decisions/0023-what-is-cached.md)).
+- **Database connections of their own** for sales, for other requests of buyers, for payments and for `/health`, and a clear "busy" when too much waits for them
+  ([0024](decisions/0024-one-process-and-separate-pools.md)).
+- **A load tool** that plays the users, and the measurements: first without the waiting room, then with it ([0021](decisions/0021-own-load-tool.md)).
 
 ## Components
 
