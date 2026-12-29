@@ -23,7 +23,7 @@ services:
       # For local use only: the port below can be reached from this machine alone.
       POSTGRES_PASSWORD: local-only
       POSTGRES_DB: booking
-    ports: ["127.0.0.1:5432:5432"]
+    ports: ["127.0.0.1:${DB_PORT:-5432}:5432"]
     volumes: ["pgdata:/var/lib/postgresql"]
     logging: *small-logs
     healthcheck:

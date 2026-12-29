@@ -13,6 +13,8 @@ simulated, on one laptop that also runs the server and the database.
 You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose, and ports 3000 and 5432 must be free. Tested with
 Docker 29 and Compose 5.8. Docker older than version 25 will not work.
 
+If port 5432 is taken, or Docker says "ports are not available", create a file named `.env` with another port, such as `DB_PORT=15432`.
+
 ```sh
 git clone https://github.com/Akshayg005/tatkal-booking-engine.git
 cd tatkal-booking-engine

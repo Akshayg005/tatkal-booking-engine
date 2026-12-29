@@ -11,10 +11,11 @@ import { Client } from 'pg';
 import { book, type NewBooking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
 import { migrate } from '../src/migrate.ts';
+import { DATABASE_SERVER } from '../tests/database-server.ts';
 import { strategies } from './strategies.ts';
 
 const DATABASE = 'booking_bench'; // Each way has its own, with its name behind this. They are deleted at the end.
-const OWNER = 'postgres://booking:local-only@127.0.0.1:5432';
+const OWNER = `postgres://booking:local-only@${DATABASE_SERVER}`;
 const SERVERS = 4; // Each has a pool of 10 connections, like the real server.
 const LANES = SERVERS * 10; // Buyers at the same moment.
 const BERTHS = 72;
