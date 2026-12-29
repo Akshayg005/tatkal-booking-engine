@@ -32,3 +32,9 @@ metadata:
 - Above about 300 new connections at once, Windows refuses some (ECONNREFUSED). That is the laptop, not the service.
 - To test setup.ts with a failing migration, copy src, migrations, demo and package.json to the scratchpad and link node_modules. Try a cast and a
   RAISE as well as a constraint: their values are in the message, not in `detail` (SEC-022). Remove the link with Node's rmdirSync, never `rm -r`.
+- The database's port on this machine is DB_PORT in the ignored .env file (default 5432). Read it before connecting.
+- To make a save slow in one database only: a constraint trigger, DEFERRABLE INITIALLY DEFERRED, that calls pg_sleep. statement_timeout does not
+  cover it. Use this instead of synchronous_standby_names on a shared server. Try saves of 1.5 s as well as 4 s: they hit different limits.
+- Never use the README's example keys to create a booking in the running service. Keys never expire, so the README's example would then answer
+  "cancelled" for ever.
+- Do not count log hits with Git Bash's `grep -ciFf`: it printed nothing at all. Use Node, and search for a control string that must be there.

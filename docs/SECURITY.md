@@ -23,6 +23,9 @@ after each migration file, without a new finding.
 Seventh audit: 2026-12-27, on commit `0dc0aff`. It re-tested SEC-022, and checked the new development dependency fast-check 5.0.1 and the pure-rand
 8.4.2 it brings, without a finding. Both checksums in `package-lock.json` match the npm registry, no package in the file has an install script, and
 `npm audit` knew no vulnerability in any of the 160 packages on that day. The running image contains neither of the two.
+Eighth audit: 2026-12-29, on commit `58e12e8`, the races and repeated requests of Gate 2. It re-tested SEC-013, added SEC-024 and SEC-025, and
+notes at SEC-003, SEC-015, SEC-017, SEC-018 and SEC-020 say what Gate 2 changes there. SEC-005, SEC-008 and SEC-009 do not change. Migration 0003, the new
+`DB_PORT` setting and the benchmark were checked without a finding of their own.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -84,6 +87,9 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Re-tested:** 2026-12-23, still open, planned for Gate 4, and now shown to cause failures. 3,000 connections asking for `/health`
   for 6 s got 2,146 answers of 200, 854 of 503 and 69 refused connections. The log shows 854 times `timeout exceeded when
   trying to connect`: the pool was full while the database was fine. The service recovered by itself.
+- **Gate 2:** 2026-12-29, still open. A buyer who loses a race now looks again, so the shared connections are busier. With 8 buyers at once who booked and
+  cancelled the same berths, one round used 17 to 40 ms of connection time, against 11 to 17 ms with the code of Gate 1 (more of them also got a
+  berth). One request made at most 12 queries. A flood is not much cheaper than before: on a full train the two versions cost the same.
 
 ### SEC-004: container logs grow without limit
 
@@ -267,6 +273,15 @@ For fixed findings, the location and evidence describe the code as it was before
   copy of the database that does not exist), a booking got a 500 after 2.6 s with `Query read timeout`. That is our own limit of 2.5 s. PostgreSQL's
   limit of 2 s did not fire, because it does not stop a save that is already waiting. The berth was sold all the same. Once
   saves worked again, the same request got a 201 for a second berth. A 500 therefore does not mean "not booked".
+- **Re-tested:** 2026-12-29, eighth audit, almost fixed, but still open because of SEC-024. Every booking now carries an `Idempotency-Key`. In all of these
+  cases one berth was sold, and a repeat with the same key gave its id in the end:
+  - Saving took 4 s: the client got a 500 after 2.6 s. A repeat **during** the save got a wrong `just_sold` (SEC-024), a later one the booking.
+  - Ten clients hung up after 2 ms: all ten berths were sold, and all ten repeats gave the booking. The running service did the same.
+  - The server shut down and cut the client off after 5 s, while the booking was still being saved: a repeat at the next server gave the booking.
+  - The database connection was killed during the save: nothing was sold, and a repeat booked once.
+  - What a **new** key does: it sells a second berth. The first one stays sold, and only the old key can still find it. If the client has lost
+    that key, nobody can cancel the booking, and it never expires. The same happens if the client corrects the name after a 500: the old key then
+    gives 422 with the advice to use a new key. Our 500 answer does not say "repeat with the same key"; only the README does.
 
 ### SEC-014: an answer sent as text skips the check for undeclared fields
 
@@ -320,7 +335,8 @@ For fixed findings, the location and evidence describe the code as it was before
   would treat all users as one, so the attacker could lock everybody out.
 - **Suggested fix:** When the deployment is chosen, set Fastify's `trustProxy` to exactly the proxy in front of it, never to
   `true`, because then anyone can forge an address. Settle this before per-address rate limits in Gate 4.
-- **Re-tested:** not yet
+- **Gate 2:** 2026-12-29, still open. Routes now see only the headers they declare. With `trustProxy` on, `request.ip` stays right, but inside a route
+  `request.host` was empty and `request.protocol` was `http` instead of `https`, because Fastify reads both from the hidden headers. No route uses them today.
 
 ### SEC-016: a few buyers at the same moment stall every booking for seconds
 
@@ -366,6 +382,8 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Re-tested:** 2026-12-24, fifth audit. The log part is fixed: after 84 bookings, and requests with an id in 20 differently written addresses, no
   whole id was in the log. Known addresses appear as `/bookings/:id`, others as their first 20 characters at most. At worst that is `/01a2a44b-bca1-7555-`, which
   leaves out the 62 random bits. The finding stays open for sign-in (Gate 6).
+- **Gate 2:** 2026-12-29, still open for sign-in. The key of a booking is now a second way to its id, see SEC-025. Keys are not in the log of the server or of
+  PostgreSQL.
 
 ### SEC-018: one client can take every berth, and fill the database
 
@@ -379,7 +397,8 @@ For fixed findings, the location and evidence describe the code as it was before
   disk is full.
 - **Suggested fix:** Before deploying: a limit on active bookings per signed-in user and train, and rate limits (Gate 4). Decide how long
   cancelled bookings and names are kept, and let a separate job with its own database user remove them.
-- **Re-tested:** not yet
+- **Gate 2:** 2026-12-29, still open. A key per booking limits nothing: one client with one connection again took all 136 berths, in 2.6 s on a busy laptop.
+  The job that will remove old names must keep the row and its key. If the row goes, a late repeat books again.
 
 ### SEC-019: the database's own log holds a password and personal data
 
@@ -417,7 +436,10 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Suggested fix:** Before deploying: take both passwords from secrets outside the repository, with no default, so that a missing one stops the start.
   Use new values, do not publish the database port, turn `DEMO_DATA` off, and encrypt the connection if the database is on another
   machine. An owner that is not a superuser would be better still.
-- **Re-tested:** not yet
+- **Gate 2:** 2026-12-29, still open. The benchmark logs in as the owner, a superuser. It creates, fills and deletes only databases named `booking_bench_<way>`,
+  from a fixed list, so it cannot reach the tables of `booking`. But `migrate()` sets the password of `booking_app` for the whole PostgreSQL server, so the
+  benchmark and the tests put the public password back. Never run them against a server with real data. The new `.env` file is ignored by Git and is not
+  in the image, so it is a good place for the passwords. `DB_PORT` can move the port, but Docker refused every value that would open it to other machines.
 
 ### SEC-021: a passenger's name may contain invisible characters that change how it reads
 
@@ -482,6 +504,38 @@ For fixed findings, the location and evidence describe the code as it was before
   - The 30 s count for each statement. While an `ALTER TABLE bookings` waited behind an open transaction, a normal read of `bookings` also waited, and hit
     its limit of 2 s. On a live service, use a shorter limit for such a file.
   - A second runner now also fails if the first one needs more than 30 s. Running it again is safe.
+
+### SEC-024: a repeated request can hear "other buyers were faster" about its own booking
+
+- **Severity:** Low (Medium once deployed, or once there are payments)
+- **Status:** open
+- **Location:** `src/bookings.ts` lines 48 to 55
+- **Evidence:** A copy of a request waits until the first copy is saved, and then has to look again to find that booking. It does so only if less than
+  a second has passed. In a test database where saving took 1.5 s, the second copy got `409 just_sold`, "Other buyers were faster. Please try again.",
+  3 times out of 3, while the berth was already saved under its key. The first copy got a normal 201. It also happens without slow saves: with 300
+  buyers who each sent their request twice, two of them heard `just_sold` although they had a booking. With 150 buyers, nobody did.
+- **Attack:** This is a trap for honest clients. In the rush a phone gets no answer and repeats, hears "other buyers were faster", and starts again with a new
+  key, because the README asks for the same key only after a 5xx or no answer. The buyer now holds two berths and knows about one.
+- **Suggested fix:** Before answering `just_sold`, look for the key once more, and if it has a booking, run the normal try again. Tested in a copy: the second
+  copy then got the booking, a different name still got `key_reused`, and with 300 buyers nobody heard a wrong `just_sold`. Also say in the README and in
+  the message that a repeat after `just_sold` keeps its key. Add a test with a save of 1.5 s.
+- **Re-tested:** not yet
+
+### SEC-025: whoever knows a booking's key and details gets its id
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `src/bookings.ts` lines 63 to 64 and 84 to 87, `migrations/0003-one-booking-per-key.sql` line 6
+- **Evidence:** Keys are shared by all clients. On the running service, a second client sent the key and details of the first one, got `201` with the same id, and
+  cancelled the booking. With a known key, the details can be guessed: a wrong guess gives 422 and costs nothing. One connection found the name, class and
+  journey after 1,810 guesses in 41 s. Random keys cannot be guessed, but the server also accepts `00000000-0000-0000-0000-000000000000`. The example key in the README
+  is public, and sending that request returned a booking that someone else had made. The 422 itself shows nothing about the booking except that the
+  key was used. The server's database user can read keys, but not change them.
+- **Attack:** Someone finds a key in the log of a phone or a proxy, or a careless app uses keys that count up. They try common names until the
+  server gives them the booking, and then cancel it.
+- **Suggested fix:** Now: say in the README that a key must be random and kept secret, let its example make a new one, and refuse keys that are not UUID
+  version 4 or 7. With sign-in (Gate 6): make the key unique per user, and look it up by user and key together, so that another user's key looks unused.
+- **Re-tested:** not yet
 
 <!-- Format for each finding:
 
