@@ -20,6 +20,10 @@ export interface Summary {
   kinds: ({ what: Sent['what']; kind: string } & Times)[];
   /** Hold requests that got what they asked for: a berth, or a clear "sold out". */
   served: Times;
+  /** The first second in which more people heard "sold out" than got a berth, and the served requests that were due before and after it began. The search has more to do then. */
+  fullAfter: number | undefined;
+  beforeFull: Times;
+  afterFull: Times;
   ended: Record<string, number>; // How the visits ended.
   /** From arrival to final answer, only for those who got one. */
   visits: Times;
@@ -38,6 +42,11 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
   const groups = Map.groupBy(sent, ({ what, kind }) => `${what} ${kind}`);
   const isServed = ({ what, kind }: Sent) => what === 'hold' && (kind === '201' || kind === '409 sold_out');
   const isRefused = ({ kind }: Sent) => kind === '503 busy' || kind === '409 just_sold';
+  const held = ({ kind }: Sent) => kind === '201';
+  const served = sent.filter(isServed);
+  const perSecond = [...Map.groupBy(served, ({ at }) => Math.floor(at / 1_000))].sort(([a], [b]) => a - b);
+  const fullAfter = perSecond.find(([, group]) => group.filter(held).length * 2 < group.length)?.[0];
+  const isBefore = ({ at }: Sent) => fullAfter === undefined || at < fullAfter * 1_000;
   const lateShare = sent.filter(({ late }) => late > LATE).length / sent.length;
   const unreadShare = sent.filter(({ unread }) => unread > LATE).length / sent.length;
   const rows = Map.groupBy(sent.filter(({ what }) => what === 'hold'), ({ at }) => Math.floor(at / 1_000 / secondsPerRow));
@@ -45,7 +54,10 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
     requests: sent.length,
     kinds: [...groups.values()].map((group) => ({ what: group[0]?.what ?? 'hold', kind: group[0]?.kind ?? '', ...timesOf(group.map(({ took }) => took)) }))
       .sort((a, b) => a.what.localeCompare(b.what) || b.count - a.count),
-    served: timesOf(sent.filter(isServed).map(({ took }) => took)),
+    served: timesOf(served.map(({ took }) => took)),
+    fullAfter,
+    beforeFull: timesOf(served.filter(isBefore).map(({ took }) => took)),
+    afterFull: timesOf(served.filter((each) => !isBefore(each)).map(({ took }) => took)),
     ended: Object.fromEntries([...Map.groupBy(visits, ({ ended }) => ended)].map(([ended, group]) => [ended, group.length])),
     visits: timesOf(visits.filter(({ ended }) => ended !== 'no final answer').map(({ took }) => took)),
     lateShare,

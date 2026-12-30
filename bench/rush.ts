@@ -3,6 +3,8 @@
 //   npm run rush -- --short            a third of that in 20 seconds, so just as many each second
 //   npm run rush -- --people 5000 --seconds 20 --steady      evenly, for the saturation curve
 //   npm run rush -- --json file.json   also writes all numbers into a file
+//   npm run rush -- --plans file.log   also keeps how PostgreSQL ran one in 20 statements (auto_explain). It makes the database a little slower.
+//   npm run rush -- --profile folder   also writes down what the server's thread was doing, for bench/profile.ts. It makes the server a little slower.
 // Everything runs in containers of its own, on a network of its own, with the limits of compose.yaml. They are removed afterwards. The running service is not
 // touched, but it takes processor time too. After Ctrl+C they stay: the first line that this program prints says how to remove them.
 import { execFile, spawn } from 'node:child_process';
@@ -23,7 +25,7 @@ import { summarize, timesOf, type Summary, type Times } from './summary.ts';
 
 const { values: options } = parseArgs({ options: {
   people: { type: 'string' }, seconds: { type: 'string' }, seed: { type: 'string', default: '1' }, programs: { type: 'string', default: '3' },
-  patience: { type: 'string' }, short: { type: 'boolean', default: false }, steady: { type: 'boolean', default: false }, json: { type: 'string' },
+  patience: { type: 'string' }, short: { type: 'boolean', default: false }, steady: { type: 'boolean', default: false }, json: { type: 'string' }, profile: { type: 'string' }, plans: { type: 'string' },
 } });
 const number = (text: string | undefined, normal: number) => {
   const value = Number(text ?? normal);
@@ -79,7 +81,8 @@ async function startService(): Promise<void> {
   await docker('network', 'create', NAME);
   await docker('run', '--detach', '--name', `${NAME}-db`, '--network', NAME, '--network-alias', 'db', ...LIMITS.db, ...LOGS, '--publish', '127.0.0.1::5432',
     ...env({ POSTGRES_USER: 'booking', POSTGRES_PASSWORD: 'only-for-rush', POSTGRES_DB: 'booking' }), postgres, 'postgres', '-c', 'log_min_error_statement=panic', '-c', 'log_error_verbosity=terse',
-    '-c', 'shared_preload_libraries=pg_stat_statements', '-c', 'pg_stat_statements.track=all', '-c', 'pg_stat_statements.track_utility=off'); // Counts what each statement costs. Only here.
+    '-c', `shared_preload_libraries=pg_stat_statements${options.plans === undefined ? '' : ',auto_explain'}`, '-c', 'pg_stat_statements.track=all', '-c', 'pg_stat_statements.track_utility=off',
+    ...(options.plans === undefined ? [] : ['auto_explain.log_min_duration=0', 'auto_explain.sample_rate=0.05', 'auto_explain.log_analyze=on', 'auto_explain.log_timing=off', 'log_autovacuum_min_duration=0', 'log_checkpoints=on', 'log_line_prefix=%m '].flatMap((setting) => ['-c', setting]))); // Counts what each statement costs. Only here.
   ownerUrl = `postgres://booking:only-for-rush@${await docker('port', `${NAME}-db`, '5432')}/booking`;
   await until('PostgreSQL', () => asOwner((owner) => owner.query('SELECT 1')));
   await migrate(ownerUrl, PASSWORDS);
@@ -96,7 +99,9 @@ async function startService(): Promise<void> {
   const program = (name: string, limits: string[], settings: Record<string, string>, ...command: string[]) =>
     docker('run', '--detach', '--name', `${NAME}-${name}`, '--network', NAME, '--network-alias', name, ...limits, ...FEW_FREEDOMS, ...LOGS, ...env(settings), 'tatkal-rush', ...command);
   await program('outside', LIMITS.small, { HOST: '0.0.0.0', SERVER_URL: 'http://app:3000', PAYMENT_SECRET, OUTSIDE_SECRET, ALLOWED_HOSTS: 'outside' }, 'node', 'simulated/start.ts');
-  await program('app', LIMITS.app, { DATABASE_URL: `postgres://booking_app:${PASSWORDS.booking_app}@db:5432/booking`, HOST: '0.0.0.0', PAYMENT_SECRET, ALLOWED_HOSTS: 'app,127.0.0.1' });
+  const profile = options.profile === undefined ? [] : ['--volume', `${path.resolve(options.profile)}:/profile`];
+  await program('app', [...LIMITS.app, ...profile], { DATABASE_URL: `postgres://booking_app:${PASSWORDS.booking_app}@db:5432/booking`, HOST: '0.0.0.0', PAYMENT_SECRET, ALLOWED_HOSTS: 'app,127.0.0.1' },
+    ...(options.profile === undefined ? [] : ['node', '--cpu-prof', '--cpu-prof-dir=/profile', 'src/server.ts']));
   await program('worker', LIMITS.small, { DATABASE_URL: `postgres://booking_worker:${PASSWORDS.booking_worker}@db:5432/booking`, OUTSIDE_URL: 'http://outside:4000', OUTSIDE_SECRET }, 'node', 'src/worker.ts');
   await until('the server', () => docker('exec', `${NAME}-app`, 'node', '-e', "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"));
 }
@@ -143,6 +148,14 @@ async function findViolations(visits: Visit[], startAt: number): Promise<Compari
   return { violations, ...holds };
 }
 
+/** What PostgreSQL did by itself since it was started: it counts its tables again, and writes changes from memory to the disk (a checkpoint). Both can fall into a run. */
+async function readUpkeep(): Promise<Record<string, unknown> | undefined> {
+  return asOwner(async (owner) => (await owner.query<Record<string, unknown>>(`
+    SELECT (SELECT autoanalyze_count FROM pg_stat_user_tables WHERE relname = 'bookings')::integer AS "times counted",
+      (SELECT last_autoanalyze FROM pg_stat_user_tables WHERE relname = 'bookings') AS "last counted", (SELECT autovacuum_count FROM pg_stat_user_tables WHERE relname = 'bookings')::integer AS "times cleaned",
+      num_timed::integer AS "planned checkpoints", num_requested::integer AS "other checkpoints", pg_postmaster_start_time() AS "database started" FROM pg_stat_checkpointer`)).rows[0]);
+}
+
 /** Which statements cost the most in the database, with those inside triggers by themselves. */
 async function readStatements(): Promise<Record<string, unknown>[]> {
   return asOwner(async (owner) => (await owner.query<Record<string, unknown>>(`
@@ -185,9 +198,11 @@ function print(summary: Summary, busy: Record<string, Times>): void {
   console.log('Hold requests that were served, and whole visits from arrival to final answer:');
   const [berths, soldOut] = ['201', '409 sold_out'].map((kind) => summary.kinds.find((each) => each.what === 'hold' && each.kind === kind) ?? timesOf([]));
   console.table({
-    'served requests': times(summary.served), '  of these, a berth (201)': times(berths as Times), '  of these, "sold out"': times(soldOut as Times), 'whole visits': times(summary.visits),
+    'served requests': times(summary.served), '  of these, a berth (201)': times(berths as Times), '  of these, "sold out"': times(soldOut as Times),
+    '  before the train was full': times(summary.beforeFull), '  after that': times(summary.afterFull), 'whole visits': times(summary.visits),
     'the tool was late by': times(summary.late), 'an answer lay unread for': times(summary.unread),
   });
+  console.log(`The train was full after ${summary.fullAfter ?? 'more than all'} seconds: from then on, more people heard "sold out" than got a berth.`);
   console.log('Second by second:');
   console.table(summary.seconds.map(({ p99, ...rest }) => ({ ...rest, 'served, 99% in ms': ms(p99) })));
   console.log('Busy, in % of one processor core:');
@@ -209,12 +224,16 @@ try {
   const errors = await readErrors();
   const { violations, ...holds } = await findViolations(reports.flatMap(({ visits }) => visits), startAt);
   const statements = await readStatements();
+  const upkeep = { 'run started': new Date(startAt), ...await readUpkeep() };
+  if (options.plans !== undefined) await writeFile(options.plans, (await run('docker', ['logs', `${NAME}-db`], { maxBuffer: 10 ** 9 })).stderr); // PostgreSQL writes its log there.
+  if (options.profile !== undefined) await docker('stop', `${NAME}-app`); // It writes the profile when it ends.
   print(summary, busy);
   console.log('The statements that took most of the time in the database (blocks are 8 kB, read from memory):');
   console.table(statements);
+  console.log('What the database did by itself:', upkeep);
   console.log(`Berths taken for people who never got an answer: ${holds.berthsNobodyKnowsOf}. Booked by a copy that had been cut off, while a later one was being answered: ${holds.bookedMeanwhile}.`);
   console.log('Errors in the logs of the server and the worker:', errors);
-  if (options.json) await writeFile(options.json, `${JSON.stringify({ conditions, summary, busy, statements, ...holds, errors, violations }, undefined, 2)}\n`);
+  if (options.json) await writeFile(options.json, `${JSON.stringify({ conditions, summary, busy, statements, upkeep, ...holds, errors, violations }, undefined, 2)}\n`);
   const percent = (share: number) => `${(share * 100).toFixed(1)}%`;
   if (!summary.counts) console.log(`This run does NOT count: the tool was too slow. It sent ${percent(summary.lateShare)} of the requests more than 50 ms late, and may have left ${percent(summary.unreadShare)} of the answers unread for longer than that.`);
   if (violations.length > 0) {

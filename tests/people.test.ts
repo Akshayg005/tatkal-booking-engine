@@ -108,6 +108,15 @@ test('answers that come while the tool itself is busy are counted as unread, and
   assert.equal(summary.counts, false);
 });
 
+test('times before and after the train is full are kept apart', () => {
+  const at = (second: number, kind: string, took: number) => ({ what: 'hold' as const, at: second * 1_000 + 500, late: 0, kind, took, unread: 0 });
+  const sent = [at(0, '201', 10), at(1, '201', 20), at(1, '201', 20), at(1, '409 sold_out', 30), at(2, '409 sold_out', 40), at(2, '409 sold_out', 40), at(2, '201', 40), at(3, '201', 50), at(3, '503 busy', 1)];
+  const { fullAfter, beforeFull, afterFull } = summarize([{ asked: sent.length, sent, visits: [] }], 1);
+  assert.deepEqual([fullAfter, beforeFull.count, beforeFull.highest, afterFull.count, afterFull.p50], [2, 4, 30, 4, 40]); // Refusals are in neither.
+  const never = summarize([{ asked: 1, sent: [at(0, '201', 10)], visits: [] }], 1);
+  assert.deepEqual([never.fullAfter, never.beforeFull.count, never.afterFull.count], [undefined, 1, 0]);
+});
+
 test('somebody without a clear answer sends the same key again, and every kind of answer is counted', async (t) => {
   const answers = [[503, 'busy'], [500, 'internal'], [409, 'just_sold'], [201, '']] as const;
   const times = new Map<string, number>();
