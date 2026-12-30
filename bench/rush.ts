@@ -163,7 +163,8 @@ async function readStatements(): Promise<Record<string, unknown>[]> {
   return asOwner(async (owner) => (await owner.query<Record<string, unknown>>(`
     SELECT left(regexp_replace(query, '\\s+', ' ', 'g'), 70) AS statement, calls::integer, round(total_exec_time)::integer AS "ms in all", round(mean_exec_time::numeric, 2)::float AS "ms each",
       ${options.planning ? 'round((total_plan_time / calls)::numeric, 2)::float AS "planning, ms each", ' : ''}(shared_blks_hit / calls)::integer AS "blocks each", rows::integer
-    FROM pg_stat_statements WHERE userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user) ORDER BY total_exec_time DESC LIMIT 12`)).rows);
+    FROM pg_stat_statements WHERE calls > 0 -- Zero if it was planned but never finished.
+      AND userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user) ORDER BY total_exec_time DESC LIMIT 12`)).rows);
 }
 
 /** What the server and the worker logged as an error, and how often. */
