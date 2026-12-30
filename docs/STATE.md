@@ -40,8 +40,8 @@
   The second change was measured with 30 of 100 people asking for the waitlist. The database had about half as much to do at 100 and 200 people a second. At 400 a second, twice as many people got a place in line,
   and fewer were left without a final answer. No answer time that a buyer sees counts as a gain, because the runs before the change differ too much from each other, or the change is too small. The time to get a
   place in line at 400 a second was expected to fall below half a second, and did not. The numbers will be measured again for BENCHMARKS.md.
-  The waiting room (0022) is built, but not measured yet. It lets in 100 people a second, which is only a starting point. Next: its audit and its attack, support for it in the load tool, the
-  measurements with it, and the memory for "sold out" (0023).
+  The waiting room (0022) is built. Its first audit and attack led to changes: everybody keeps their place after `busy`, a crash or a forged number. The server now opens its database connections before it takes requests,
+  and keeps them (0024). The load tool plays people who wait in the room. It lets in 100 people a second, which is only a starting point. Next: the measurements with it, a second audit and attack, and the memory for "sold out" (0023).
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates

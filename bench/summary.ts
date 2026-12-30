@@ -1,5 +1,5 @@
 // Turns what the people of the rush saw into numbers.
-import type { Report, Sent } from './people.ts';
+import type { Report, Sent, Visit } from './people.ts';
 
 const LATE = 50; // Milliseconds.
 
@@ -27,13 +27,17 @@ export interface Summary {
   ended: Record<string, number>; // How the visits ended.
   /** From arrival to final answer, only for those who got one. */
   visits: Times;
+  /** How long people stood in line in the waiting room, only for those who had to and were let in. */
+  line: Times;
+  /** The same two for those who want the quiet train. They are in the numbers above as well. */
+  elsewhere: { visits: Times; line: Times };
   lateShare: number; // The share of requests that the tool sent more than 50 ms late.
   late: Times;
   unreadShare: number; // The share of answers that may have lain unread for more than 50 ms.
   unread: Times;
   counts: boolean; // False if the tool was too late, with sending or with reading, to believe the numbers.
   /** For each second of the run. */
-  seconds: { second: number; sent: number; served: number; refused: number; failed: number; p99: number }[];
+  seconds: { second: number; sent: number; served: number; queued: number; refused: number; failed: number; p99: number }[];
 }
 
 export function summarize(reports: Report[], secondsPerRow: number): Summary {
@@ -49,6 +53,8 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
   const isBefore = ({ at }: Sent) => fullAfter === undefined || at < fullAfter * 1_000;
   const lateShare = sent.filter(({ late }) => late > LATE).length / sent.length;
   const unreadShare = sent.filter(({ unread }) => unread > LATE).length / sent.length;
+  const isDone = ({ ended }: Visit) => ended !== 'no final answer' && ended !== 'gave up in line';
+  const timesOfVisits = (some: Visit[]) => ({ visits: timesOf(some.filter(isDone).map(({ took }) => took)), line: timesOf(some.flatMap(({ line }) => line ?? [])) });
   const rows = Map.groupBy(sent.filter(({ what }) => what === 'hold'), ({ at }) => Math.floor(at / 1_000 / secondsPerRow));
   return {
     requests: sent.length,
@@ -59,7 +65,8 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
     beforeFull: timesOf(served.filter(isBefore).map(({ took }) => took)),
     afterFull: timesOf(served.filter((each) => !isBefore(each)).map(({ took }) => took)),
     ended: Object.fromEntries([...Map.groupBy(visits, ({ ended }) => ended)].map(([ended, group]) => [ended, group.length])),
-    visits: timesOf(visits.filter(({ ended }) => ended !== 'no final answer').map(({ took }) => took)),
+    ...timesOfVisits(visits),
+    elsewhere: timesOfVisits(visits.filter(({ elsewhere }) => elsewhere)),
     lateShare,
     late: timesOf(sent.map(({ late }) => late)),
     unreadShare,
@@ -68,7 +75,8 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
     seconds: [...rows].sort(([a], [b]) => a - b).map(([row, group]) => {
       const served = group.filter(isServed);
       const refused = group.filter(isRefused).length;
-      return { second: row * secondsPerRow, sent: group.length, served: served.length, refused, failed: group.length - served.length - refused, p99: percentile(served.map(({ took }) => took), 99) };
+      const queued = group.filter(({ kind }) => kind === '202 queued').length;
+      return { second: row * secondsPerRow, sent: group.length, served: served.length, queued, refused, failed: group.length - served.length - queued - refused, p99: percentile(served.map(({ took }) => took), 99) };
     }),
   };
 }

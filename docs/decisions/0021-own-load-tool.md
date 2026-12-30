@@ -37,6 +37,9 @@ Our own, `npm run rush`. A user who waits is one small object and one timer, so 
 - **The train:** one, with 576 berths in one class and ten stops, so that nearly everybody comes in vain, as in a real rush.
 - **Waiting for a berth:** with `--waiting 30`, 30 of 100 people ask for a place in line if nothing is free (0020). Everything else about them stays the same. The share is an assumption:
   nobody has measured how many real buyers would.
+- **The waiting room** (0022): whoever hears `queued` asks again when the server says so, with the same key and the newest ticket. The tool reports how long people stood in line, beside the answer times of those who were let in.
+  Whoever loses patience there is counted by themselves. `--door 200` changes how many people the room lets in per second.
+- **People who want another train:** with `--elsewhere 1`, one in a hundred wants a quiet train with as many berths. All trains share one room, so these people wait behind the crowd of the popular one. Their waiting is reported by itself.
 - **Everything runs in containers on one network of their own,** with fixed shares of the processor. Otherwise every request would go through the program with
   which Docker Desktop passes on ports from Windows, and we would measure that. The database is a new one each time.
 - **Two times for every run, always side by side:** how long the request of somebody who was let in takes, which is what the target is about (0006), and how long people waited from

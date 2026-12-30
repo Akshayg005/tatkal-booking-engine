@@ -10,8 +10,8 @@ import { percentile, summarize, timesOf } from '../bench/summary.ts';
 
 const STATIONS = ['A', 'B', 'C', 'D'];
 const crowd = (people: number, seconds: number, shape: Crowd['shape'] = 'steady'): Crowd => ({ people, seconds, shape, seed: 7, stations: STATIONS });
-type Reply = (status: number, body: object) => void;
-interface Seen { path: string; key: string; body: string }
+type Reply = (status: number, body: object, headers?: Record<string, string>) => void;
+interface Seen { path: string; key: string; body: string; ticket: unknown }
 
 /** A server that does what "act" says with each request. "seen" has the path, the key and the text of each. */
 async function openServer(t: TestContext, act: (reply: Reply, seen: Seen, request: http.IncomingMessage) => void) {
@@ -19,9 +19,9 @@ async function openServer(t: TestContext, act: (reply: Reply, seen: Seen, reques
   const server = http.createServer((request, response) => {
     let body = '';
     request.setEncoding('utf8').on('data', (chunk: string) => { body += chunk; }).once('end', () => {
-      const one = { path: request.url ?? '', key: String(request.headers['idempotency-key']), body };
+      const one = { path: request.url ?? '', key: String(request.headers['idempotency-key']), body, ticket: request.headers['queue-ticket'] };
       seen.push(one);
-      act((status, body) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body)), one, request);
+      act((status, body, headers) => response.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(body)), one, request);
     });
   });
   server.listen(0, '127.0.0.1');
@@ -65,6 +65,47 @@ test('somebody who gets a place in line is done, and only those who want one ask
   assert.equal(served.count, 100);
   assert.equal(kinds.find(({ kind }) => kind === '201 waiting')?.count, ended('waiting').length);
   assert.equal(seen.filter(({ path }) => path !== '/bookings').length, ended('held').filter(({ number }) => makePerson(crowd(100, 0.5), number).then !== 'leave').length); // Nobody pays for a place in line.
+});
+
+test('whoever has to wait for their turn comes back when they are told, with the newest ticket, and their time in line is reported', async (t) => {
+  const times = new Map<string, number>();
+  const { server, seen } = await openServer(t, (reply, { path, key }) => {
+    if (path !== '/bookings') return reply(200, {});
+    const before = times.get(key) ?? 0;
+    times.set(key, before + 1);
+    const headers = { 'queue-ticket': `${key} ${before}` };
+    if (before < 2) return reply(202, { status: 'queued', ahead: 5, askAgainInSeconds: 10, ticket: headers['queue-ticket'] }, headers);
+    if (before === 2) return reply(503, { error: 'busy' }, headers);
+    reply(409, { error: 'sold_out' }, headers);
+  });
+  const report = await start(server, crowd(30, 0.3)); // A pause is 20 ms long here, so they are told to come back after 200 ms.
+  const { kinds, line, visits, served, seconds } = summarize([report], 20);
+  assert.deepEqual(Object.fromEntries(kinds.map(({ kind, count }) => [kind, count])), { '202 queued': 60, '503 busy': 30, '409 sold_out': 30 });
+  const byKey = [...Map.groupBy(seen, ({ key }) => key)];
+  assert.equal(byKey.length, 30);
+  for (const [key, tries] of byKey) assert.deepEqual(tries.map(({ ticket }) => ticket), [undefined, `${key} 0`, `${key} 1`, `${key} 2`]);
+  // The line ends with the "busy", which is not the server's word about their turn any more.
+  assert.equal(line.count, 30);
+  assert.ok(line.p50 >= 400 && line.p50 < 600, String(line.p50));
+  assert.ok(visits.p50 > line.p50 && served.p50 < 200, JSON.stringify({ visits, served }));
+  assert.deepEqual([seconds[0]?.queued, seconds[0]?.failed], [60, 0]);
+});
+
+test('whoever gives up in line is counted by themselves, and nobody else has a time in line', async (t) => {
+  const { server } = await openServer(t, (reply, { body }) => body.includes('"from":"A"') ? reply(202, { askAgainInSeconds: 5 }) : reply(409, { error: 'sold_out' }));
+  const { ended, line, visits } = summarize([await start(server, crowd(60, 0.2), { patience: 500 })], 1);
+  assert.ok((ended['gave up in line'] ?? 0) > 5 && (ended['sold out'] ?? 0) > 5 && Object.keys(ended).length === 2, JSON.stringify(ended));
+  assert.deepEqual([line.count, visits.count], [0, ended['sold out']]);
+});
+
+test('some people want the quiet train, and their waiting is reported by itself', async (t) => {
+  const { server, seen } = await openServer(t, (reply, { body, ticket }) => ticket === undefined && body.includes('"train":"10001"') ? reply(202, { askAgainInSeconds: 10 }, { 'queue-ticket': 'x' }) : reply(409, { error: 'sold_out' }));
+  const { elsewhere, line, visits } = summarize([await start(server, { ...crowd(400, 0.5), elsewhere: 0.25 }, { quietTrain: '10001' })], 1);
+  assert.ok(elsewhere.visits.count > 60 && elsewhere.visits.count < 140, String(elsewhere.visits.count));
+  assert.equal(visits.count, 400);
+  assert.deepEqual(elsewhere.line, line);
+  assert.equal(line.count, elsewhere.visits.count);
+  assert.equal(new Set(seen.filter(({ body }) => body.includes('"train":"10001"')).map(({ key }) => key)).size, line.count);
 });
 
 test('a third of a rush comes in the first sixth of the time, and the others evenly after that', () => {

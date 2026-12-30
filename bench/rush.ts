@@ -3,6 +3,8 @@
 //   npm run rush -- --short            a third of that in 20 seconds, so just as many each second
 //   npm run rush -- --people 5000 --seconds 20 --steady      evenly, for the saturation curve
 //   npm run rush -- --waiting 30       30 of 100 people ask for a place in line if nothing is free
+//   npm run rush -- --door 200         the waiting room lets in 200 people per second
+//   npm run rush -- --elsewhere 1      1 of 100 people wants another, quiet train
 //   npm run rush -- --json file.json   also writes all numbers into a file
 //   npm run rush -- --planning         also measures how long PostgreSQL plans each statement. It makes the database a little slower.
 //   npm run rush -- --plans file.log   also keeps how PostgreSQL ran one in 20 statements (auto_explain). It makes the database a little slower.
@@ -27,7 +29,7 @@ import { summarize, timesOf, type Summary, type Times } from './summary.ts';
 
 const { values: options } = parseArgs({ options: {
   people: { type: 'string' }, seconds: { type: 'string' }, seed: { type: 'string', default: '1' }, programs: { type: 'string', default: '3' },
-  patience: { type: 'string' }, short: { type: 'boolean', default: false }, steady: { type: 'boolean', default: false }, json: { type: 'string' }, profile: { type: 'string' }, plans: { type: 'string' }, waiting: { type: 'string' }, planning: { type: 'boolean', default: false },
+  patience: { type: 'string' }, short: { type: 'boolean', default: false }, steady: { type: 'boolean', default: false }, json: { type: 'string' }, profile: { type: 'string' }, plans: { type: 'string' }, waiting: { type: 'string' }, door: { type: 'string' }, elsewhere: { type: 'string' }, planning: { type: 'boolean', default: false },
 } });
 const number = (text: string | undefined, normal: number) => {
   const value = Number(text ?? normal);
@@ -37,13 +39,15 @@ const number = (text: string | undefined, normal: number) => {
 const crowd: Crowd = {
   people: number(options.people, options.short ? 33_333 : 100_000), seconds: number(options.seconds, options.short ? 20 : 60),
   shape: options.steady ? 'steady' : 'rush', seed: number(options.seed, 1), stations: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'], waiting: number(options.waiting, 0) / 100,
+  elsewhere: number(options.elsewhere, 0) / 100,
 };
 const PROGRAMS = number(options.programs, 3); // That play the crowd. One processor core each.
 const PATIENCE = number(options.patience, options.short ? 15 : 30) * 1_000;
+const DOOR = number(options.door, 100); // As in src/config.ts.
 const NAME = `tatkal-rush-${process.pid}`;
 const PASSWORDS = { booking_app: 'only-for-rush-app', booking_worker: 'only-for-rush-worker' };
 const [PAYMENT_SECRET, OUTSIDE_SECRET, QUEUE_SECRET] = [randomUUID(), randomUUID(), randomUUID()];
-const [TRAIN, DATE, BERTHS] = ['10000', '2030-01-01', 576];
+const [TRAIN, QUIET, DATE, BERTHS] = ['10000', '10001', '2030-01-01', 576];
 const root = path.join(import.meta.dirname, '..');
 
 const run = promisify(execFile);
@@ -64,6 +68,14 @@ async function asOwner<T>(work: (owner: Client) => Promise<T>): Promise<T> {
   } finally {
     await owner.end();
   }
+}
+
+async function addTrain(owner: Client, train: string): Promise<void> {
+  await owner.query("INSERT INTO trains VALUES ($1, 'Rush Express')", [train]);
+  await owner.query('INSERT INTO stops SELECT $1, position - 1, station FROM unnest($2::text[]) WITH ORDINALITY AS s (station, position)', [train, crowd.stations]);
+  await owner.query("INSERT INTO fares VALUES ($1, 'SL', 15000)", [train]);
+  await owner.query("INSERT INTO berths (train_number, class, coach, number) SELECT $1, 'SL', 'S' || (n / 72 + 1), n % 72 + 1 FROM generate_series(0, $2::integer - 1) AS n", [train, BERTHS]);
+  await owner.query('INSERT INTO runs (train_number, departs_on) VALUES ($1, $2)', [train, DATE]);
 }
 
 /** Repeats something until it works. */
@@ -90,11 +102,7 @@ async function startService(): Promise<void> {
   await migrate(ownerUrl, PASSWORDS);
   await asOwner(async (owner) => {
     await owner.query('CREATE EXTENSION pg_stat_statements');
-    await owner.query("INSERT INTO trains VALUES ($1, 'Rush Express')", [TRAIN]);
-    await owner.query('INSERT INTO stops SELECT $1, position - 1, station FROM unnest($2::text[]) WITH ORDINALITY AS s (station, position)', [TRAIN, crowd.stations]);
-    await owner.query("INSERT INTO fares VALUES ($1, 'SL', 15000)", [TRAIN]);
-    await owner.query("INSERT INTO berths (train_number, class, coach, number) SELECT $1, 'SL', 'S' || (n / 72 + 1), n % 72 + 1 FROM generate_series(0, $2::integer - 1) AS n", [TRAIN, BERTHS]);
-    await owner.query('INSERT INTO runs (train_number, departs_on) VALUES ($1, $2)', [TRAIN, DATE]);
+    for (const train of [TRAIN, QUIET]) await addTrain(owner, train);
     await owner.query('ANALYZE'); // As setup.ts does.
     await owner.query('SELECT pg_stat_statements_reset()');
   });
@@ -102,7 +110,7 @@ async function startService(): Promise<void> {
     docker('run', '--detach', '--name', `${NAME}-${name}`, '--network', NAME, '--network-alias', name, ...limits, ...FEW_FREEDOMS, ...LOGS, ...env(settings), 'tatkal-rush', ...command);
   await program('outside', LIMITS.small, { HOST: '0.0.0.0', SERVER_URL: 'http://app:3000', PAYMENT_SECRET, OUTSIDE_SECRET, ALLOWED_HOSTS: 'outside' }, 'node', 'simulated/start.ts');
   const profile = options.profile === undefined ? [] : ['--volume', `${path.resolve(options.profile)}:/profile`];
-  await program('app', [...LIMITS.app, ...profile], { DATABASE_URL: `postgres://booking_app:${PASSWORDS.booking_app}@db:5432/booking`, HOST: '0.0.0.0', PAYMENT_SECRET, QUEUE_SECRET, ALLOWED_HOSTS: 'app,127.0.0.1' },
+  await program('app', [...LIMITS.app, ...profile], { DATABASE_URL: `postgres://booking_app:${PASSWORDS.booking_app}@db:5432/booking`, HOST: '0.0.0.0', PAYMENT_SECRET, QUEUE_SECRET, QUEUE_PER_SECOND: String(DOOR), ALLOWED_HOSTS: 'app,127.0.0.1' },
     ...(options.profile === undefined ? [] : ['node', '--cpu-prof', '--cpu-prof-dir=/profile', 'src/server.ts']));
   await program('worker', LIMITS.small, { DATABASE_URL: `postgres://booking_worker:${PASSWORDS.booking_worker}@db:5432/booking`, OUTSIDE_URL: 'http://outside:4000', OUTSIDE_SECRET }, 'node', 'src/worker.ts');
   await until('the server', () => docker('exec', `${NAME}-app`, 'node', '-e', "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"));
@@ -110,15 +118,15 @@ async function startService(): Promise<void> {
 
 /** Starts one program that plays its part, and reads what it saw. */
 async function playPart(part: number, startAt: number): Promise<Report> {
-  const plan: Plan = { server: 'http://app:3000', startAt, crowd, part, parts: PROGRAMS, train: TRAIN, date: DATE, paymentSecret: PAYMENT_SECRET, patience: PATIENCE, timeout: 10_000, pause: 1_000, connections: 10_000 };
+  const plan: Plan = { server: 'http://app:3000', startAt, crowd, part, parts: PROGRAMS, train: TRAIN, quietTrain: QUIET, date: DATE, paymentSecret: PAYMENT_SECRET, patience: PATIENCE, timeout: 10_000, pause: 1_000, connections: 10_000 };
   const child = spawn('docker', ['run', '--rm', '--name', `${NAME}-people-${part}`, '--network', NAME, ...LIMITS.people, ...FEW_FREEDOMS, '--ulimit', 'nofile=20000', '--log-driver', 'none',
     '--volume', `${path.join(root, 'bench')}:/app/bench:ro`, ...env({ PLAN: JSON.stringify(plan) }), 'tatkal-rush', 'node', 'bench/people-start.ts'], { stdio: ['ignore', 'pipe', 'inherit'] });
   const report: Report = { asked: -1, sent: [], visits: [] };
   for await (const line of createInterface({ input: child.stdout })) {
-    const values = JSON.parse(line) as number | [string, number, number, string, number, number] | [number, Visit['ended'], number, number, number, string | null];
+    const values = JSON.parse(line) as number | [string, number, number, string, number, number] | [number, Visit['ended'], number, number, number, string | null, number | null, boolean];
     if (typeof values === 'number') report.asked = values;
     else if (typeof values[0] === 'string') report.sent.push({ what: values[0] as Sent['what'], at: values[1] as number, late: values[2], kind: values[3] as string, took: values[4], unread: values[5] as number });
-    else report.visits.push({ number: values[0], ended: values[1] as Visit['ended'], took: values[2], tries: values[3] as number, asked: values[4], ...(values[5] !== null && { booking: String(values[5]) }) });
+    else report.visits.push({ number: values[0], ended: values[1] as Visit['ended'], took: values[2], tries: values[3] as number, asked: values[4], ...(values[5] !== null && { booking: String(values[5]) }), ...(typeof values[6] === 'number' && { line: values[6] }), ...(values[7] === true && { elsewhere: true }) });
   }
   if (report.asked !== report.sent.length) throw new Error(`program ${part} of the crowd made ${report.asked} requests, but reported ${report.sent.length}`);
   return report;
@@ -140,7 +148,7 @@ function watchContainers(): () => Record<string, Times> {
 
 /** What may never happen, whatever the load. Looks into the database, and compares it with what the people were told. */
 async function findViolations(visits: Visit[], startAt: number): Promise<Comparison> {
-  const told = visits.map(({ number: each, ended, booking, asked }) => ({ key: makePerson(crowd, each).key, ended, booking, askedAt: startAt + asked }));
+  const told = visits.map(({ number: each, ended, booking, asked }) => ({ key: makePerson(crowd, each).key, ended: ended === 'gave up in line' ? 'no final answer' as const : ended, booking, askedAt: startAt + asked }));
   const { violations, ...holds } = await asOwner(async (owner) => {
     const found = [...await findProblemsNow(owner)].map(([rule, cases]) => `${rule}: ${cases.join(', ')}`);
     const compared = await compareWithTold(owner, told);
@@ -189,7 +197,7 @@ async function readConditions(): Promise<Record<string, unknown>> {
     date: new Date().toISOString(), processor: os.cpus()[0]?.model.trim(), 'logical cores': os.cpus().length, 'other containers running': (await docker('ps', '--format', '{{.Names}}')).split('\n').filter((name) => name && !name.startsWith(NAME)),
     limits: Object.fromEntries(Object.entries(LIMITS).map(([name, [, cpus, , memory]]) => [name, `${cpus} cores, ${memory}`])),
     pools: Object.fromEntries(Object.entries(pools).map(([name, pool]: [string, { options: { max: number } }]) => [name, pool.options.max])),
-    train: `${BERTHS} berths, ${crowd.stations.length} stops`, ...crowd, stations: undefined, programs: PROGRAMS, 'patience in seconds': PATIENCE / 1_000,
+    train: `${BERTHS} berths, ${crowd.stations.length} stops`, ...crowd, stations: undefined, programs: PROGRAMS, 'let in per second': DOOR, 'patience in seconds': PATIENCE / 1_000,
   };
 }
 
@@ -201,8 +209,9 @@ function print(summary: Summary, busy: Record<string, Times>): void {
   console.log('Hold requests that were served, and whole visits from arrival to final answer:');
   const [berths, places, soldOut] = ['201', '201 waiting', '409 sold_out'].map((kind) => summary.kinds.find((each) => each.what === 'hold' && each.kind === kind) ?? timesOf([]));
   console.table({
-    'served requests': times(summary.served), '  of these, a berth (201)': times(berths as Times), '  of these, a place in line': times(places as Times), '  of these, "sold out"': times(soldOut as Times),
+    'time in line, for those who had to wait': times(summary.line), 'served requests': times(summary.served), '  of these, a berth (201)': times(berths as Times), '  of these, a place in line': times(places as Times), '  of these, "sold out"': times(soldOut as Times),
     '  before the train was full': times(summary.beforeFull), '  after that': times(summary.afterFull), 'whole visits': times(summary.visits),
+    ...(summary.elsewhere.visits.count > 0 && { 'the quiet train: whole visits': times(summary.elsewhere.visits), '  time in line': times(summary.elsewhere.line) }),
     'the tool was late by': times(summary.late), 'an answer lay unread for': times(summary.unread),
   });
   console.log(`The train was full after ${summary.fullAfter ?? 'more than all'} seconds: from then on, more people heard "sold out" than got a berth.`);

@@ -950,7 +950,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-044: a setting that the server's database user gives itself outlives the intruder
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open (fixed in the commit that adds this note, not yet re-tested)
+- **Status:** open (fixed in `62467cb`, not yet re-tested)
 - **Location:** `src/migrate.ts`, where the setup sets the passwords of both users
 - **Evidence:** Every PostgreSQL user may change its own stored settings. After `ALTER ROLE booking_app SET default_transaction_read_only = on`, the setup ran again without an error, a new server started and `/health` said ok, but every booking got a 500. With an empty `search_path`, the server did not
   start and named a missing migration as the reason. The same works for one database only (`IN DATABASE`). `ALTER ROLE booking_app RESET ALL`, in both forms, repaired it. `booking_app` could not do this to the worker's user. No promise is broken, because nothing is written at all.

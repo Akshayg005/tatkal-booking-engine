@@ -14,6 +14,8 @@ export interface Person {
   after: number;
   /** Asks for a place in line if nothing is free. */
   waitlist: boolean;
+  /** Wants the quiet train, not the one that everybody wants. */
+  elsewhere: boolean;
   random: () => number; // For how long they wait before they try again.
 }
 
@@ -26,6 +28,8 @@ export interface Crowd {
   stations: string[];
   /** The share of the people who would wait for a berth, from 0 to 1. */
   waiting?: number;
+  /** The share of the people who want the quiet train, from 0 to 1. */
+  elsewhere?: number;
 }
 
 /** The same numbers from 0 to 1 for the same seed (the generator "mulberry32"). */
@@ -40,7 +44,7 @@ export function randomFrom(seed: number): () => number {
 }
 
 /** The person with this number. Several programs can share a crowd, and each makes only its own part. */
-export function makePerson({ people, seconds, shape, seed, stations, waiting = 0 }: Crowd, number: number): Person {
+export function makePerson({ people, seconds, shape, seed, stations, waiting = 0, elsewhere = 0 }: Crowd, number: number): Person {
   const hash = createHash('sha256').update(`${seed} ${number}`).digest();
   const random = randomFrom(hash.readUInt32LE(16));
   const early = shape === 'rush' && number < people / 3;
@@ -55,6 +59,7 @@ export function makePerson({ people, seconds, shape, seed, stations, waiting = 0
     key: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`,
     from: stations[from] ?? '', to: stations[to] ?? '', then, after: 2 + random() * 8, random,
     waitlist: hash.readUInt32LE(20) / 2 ** 32 < waiting, // Not from random(), so that everything else about them stays the same whatever the share.
+    elsewhere: hash.readUInt32LE(24) / 2 ** 32 < elsewhere,
   };
 }
 
@@ -65,6 +70,7 @@ export interface Plan {
   part: number; // This program plays every person whose number divided by "parts" leaves this rest.
   parts: number;
   train: string;
+  quietTrain?: string;
   date: string;
   paymentSecret: string;
   patience: number; // Milliseconds after which somebody without a final answer gives up.
@@ -80,11 +86,15 @@ export interface Sent {
   unread: number;
 }
 /** One line for each person. "asked" is when their last request was due. */
-export interface Visit { number: number; ended: 'held' | 'waiting' | 'sold out' | 'refused' | 'no final answer'; took: number; tries: number; asked: number; booking?: string }
+export interface Visit { number: number; ended: 'held' | 'waiting' | 'sold out' | 'refused' | 'gave up in line' | 'no final answer'; took: number; tries: number; asked: number; booking?: string;
+  /** How long they stood in line in the waiting room, if they had to and were let in: from when they came until the request that got through was due. */
+  line?: number;
+  elsewhere?: boolean;
+}
 /** "asked" is counted when a request is made, and "sent" is written when it ends, so they show whether one was lost. */
 export interface Report { asked: number; sent: Sent[]; visits: Visit[] }
 
-interface Answer { kind: string; body: { id?: string; farePaise?: number; status?: string; error?: string } }
+interface Answer { kind: string; ticket?: string; body: { id?: string; farePaise?: number; status?: string; error?: string; askAgainInSeconds?: number } }
 
 const round = (milliseconds: number) => Math.round(milliseconds * 10) / 10;
 
@@ -104,12 +114,12 @@ export async function play(plan: Plan): Promise<Report> {
     report.asked += 1;
     let late: number | undefined;
     let open = true;
-    const finish = (kind: string, answer: Answer['body'] = {}) => {
+    const finish = (kind: string, answer: Answer['body'] = {}, ticket?: string) => {
       if (!open) return;
       open = false;
       clearTimeout(limit);
       report.sent.push({ what, at: round(at), late: round(late ?? now() - at), kind, took: round(now() - at), unread: round(now() - rounds[0]) });
-      resolve({ kind, body: answer });
+      resolve({ kind, body: answer, ...(ticket !== undefined && { ticket }) });
     };
     const request = http.request({ agent, hostname, port, path, method: 'POST', headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }) } });
     const limit = setTimeout(() => {
@@ -124,8 +134,9 @@ export async function play(plan: Plan): Promise<Report> {
       response.setEncoding('utf8').on('data', (chunk: string) => { text += chunk; });
       response.once('end', () => {
         const answer = readJson(text);
-        if (response.statusCode === 201 && answer.status === 'waiting') return finish('201 waiting', answer);
-        finish(response.statusCode === 201 || response.statusCode === 200 ? String(response.statusCode) : `${response.statusCode} ${answer.error ?? ''}`.trim(), answer);
+        const { statusCode, headers: { 'queue-ticket': ticket } } = response;
+        const more = statusCode === 201 && answer.status === 'waiting' ? 'waiting' : statusCode === 202 ? 'queued' : answer.error ?? '';
+        finish(`${statusCode} ${more}`.trim(), answer, typeof ticket === 'string' ? ticket : undefined);
       });
       response.once('close', () => finish('cut off')); // Without an end.
     });
@@ -139,8 +150,8 @@ export async function play(plan: Plan): Promise<Report> {
       await until(at);
       const answer = await ask(at);
       if (isFinal(answer.kind)) return { answer, tries, asked: at };
-      // Somebody was faster: again very soon. Any trouble: after about one pause, then two, up to eight.
-      const pause = plan.pause * (answer.kind === '409 just_sold' ? 0.1 + person.random() * 0.4 : Math.min(2 ** troubles++, 8) * (1 + person.random() / 2));
+      // Not their turn yet: when the server says. Somebody was faster: again very soon. Any trouble: after about one pause, then two, up to eight.
+      const pause = plan.pause * (answer.kind === '202 queued' ? answer.body.askAgainInSeconds ?? 1 : answer.kind === '409 just_sold' ? 0.1 + person.random() * 0.4 : Math.min(2 ** troubles++, 8) * (1 + person.random() / 2));
       const next = now() + pause;
       if (next > first + plan.patience) return { answer: undefined, tries, asked: at };
       at = next;
@@ -149,12 +160,19 @@ export async function play(plan: Plan): Promise<Report> {
 
   const visit = async (number: number) => {
     const person = makePerson(plan.crowd, number);
-    const wish = JSON.stringify({ train: plan.train, date: plan.date, class: 'SL', from: person.from, to: person.to, passengerName: 'Asha', ...(person.waitlist && { waitlist: true }) });
-    const { answer, tries, asked } = await insist(person, person.arrival, (kind) => /^(201\b.*|409 sold_out|4(?!0[89]|29)\d\d\b.*)$/.test(kind),
-      (at) => send('hold', at, '/bookings', { 'idempotency-key': person.key }, wish));
-    const ended = !answer ? 'no final answer' : answer.kind === '201' ? 'held' : answer.kind === '201 waiting' ? 'waiting' : answer.kind === '409 sold_out' ? 'sold out' : 'refused';
+    const wish = JSON.stringify({ train: person.elsewhere ? plan.quietTrain : plan.train, date: plan.date, class: 'SL', from: person.from, to: person.to, passengerName: 'Asha', ...(person.waitlist && { waitlist: true }) });
+    let ticket: string | undefined;
+    let line: { left?: number } | undefined; // Only for those who had to stand in line.
+    const { answer, tries, asked } = await insist(person, person.arrival, (kind) => /^(201\b.*|409 sold_out|4(?!0[89]|29)\d\d\b.*)$/.test(kind), async (at) => {
+      const heard = await send('hold', at, '/bookings', { 'idempotency-key': person.key, ...(ticket !== undefined && { 'queue-ticket': ticket }) }, wish);
+      ticket = heard.ticket ?? ticket;
+      if (heard.kind === '202 queued') line = {}; // Also if they had been let in, and lost their turn.
+      else if (line && /^\d/.test(heard.kind)) line.left ??= at - person.arrival;
+      return heard;
+    });
+    const ended = !answer ? line && line.left === undefined ? 'gave up in line' : 'no final answer' : answer.kind === '201' ? 'held' : answer.kind === '201 waiting' ? 'waiting' : answer.kind === '409 sold_out' ? 'sold out' : 'refused';
     const { id, farePaise } = answer?.body ?? {};
-    report.visits.push({ number, ended, took: round(now() - person.arrival), tries, asked: round(asked), ...((ended === 'held' || ended === 'waiting') && { booking: id }) });
+    report.visits.push({ number, ended, took: round(now() - person.arrival), tries, asked: round(asked), ...((ended === 'held' || ended === 'waiting') && { booking: id }), ...(line?.left !== undefined && { line: round(line.left) }), ...(person.elsewhere && { elsewhere: true }) });
     if (ended !== 'held' || person.then === 'leave') return;
     const next = now() + person.after * plan.pause;
     const isDone = (kind: string) => /^(200|4)/.test(kind);
