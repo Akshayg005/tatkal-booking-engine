@@ -60,7 +60,7 @@ The pools only help if each connection is free again soon. Before the waiting ro
 - **What did not happen.** Answers became slow all at once, and a change of the plan in the middle of the run seemed to explain that. The plans of that run
   (`npm run rush -- --people 5000 --seconds 40 --steady --plans file.log`) show the opposite: the plan was the same from the first second, and PostgreSQL never counted the table during the run.
   The work grew with every berth sold, until both cores were full.
-- **What we do.** The search makes one list of the taken berths and looks each berth up in it (`NOT IN`). The answers are the same, and it no longer matters when the table was last counted.
+- **What we do.** The search makes one list of the taken berths and looks each berth up in it (`NOT IN`). The answers are the same, and statistics from before the sale no longer make it slow. Fresh ones could, until the index described below.
   [free-berths.test.ts](../../tests/adversarial/free-berths.test.ts) compares the answers with a search by hand on random sales, and counts the rows that PostgreSQL handles on a full train.
 - **Its limit.** PostgreSQL keeps the list as a hash table only while it expects it to fit into `work_mem` times `hash_mem_multiplier`, which is 8 MB by default. That was enough for 206,000 taken
   parts on one train and day, and too little for 266,000. Beyond it, each berth is compared with the whole list. One train with 1,440 berths and 60 parts has 86,400 if every part is sold by itself. So
@@ -69,6 +69,17 @@ The pools only help if each connection is free again soon. Before the waiting ro
   waits too. In one run with 200 people a second for a minute, 30 of 100 of them asking for the waitlist (an assumption), this check and the waiting for the turn took 67 of the 69 seconds that joining took.
   The rule now makes the same list ([0014-joining-with-one-list.sql](../../migrations/0014-joining-with-one-list.sql)), and gives the same answers. PostgreSQL keeps the plan of such a check for as long as a connection
   lives, so the test also joins on a connection that has joined many times while the train was emptier.
+- **Fresh statistics could make both slow as well (SEC-043).** With 601,000 cancelled bookings on one run and seven other full trains beside it, the search read all 1.2 million bookings: 214 to 244 ms instead of
+  about 4. So did the rule for joining, the first time that a connection used it: 185 ms, while it had the turn of the line.
+  - **Why.** PostgreSQL multiplies the share of the bookings that belong to this run by the share that is held or confirmed, as if the two had nothing to do with each other. So it expected 177,000 taken parts instead of 5,184. It takes
+    both: with only the cancelled bookings it expected 5,075, and with only the other trains 817. Whether it then reads the whole table also depends on how large the index has grown.
+  - **What we do.** An index whose key is "the run, if the booking is held or confirmed". PostgreSQL counts the values of such a key by themselves, so there is nothing to multiply. It expected
+    1,399 units of work with it, and 42,132 for the whole table. The search took 4 ms, and the index has 4 MB ([0016-taken-by-run.sql](../../migrations/0016-taken-by-run.sql)). The search and the rule both ask for this key.
+  - **What did not help.** A small index on the run alone, of held and confirmed bookings only: PostgreSQL still multiplied, and still read the whole table. Statistics about run and status together: the number was
+    right, but PostgreSQL does not use them for the price of an index.
+  - **The price.** One more index to write. A hold took 1.25 ms with it and 1.18 ms without, a cancellation 1.43 and 1.46 ms (3,000 of each, median of 3 runs, without waiting for the disk). The runs differed by more than that.
+    On a full train with 86,400 taken parts, searching for a single part took 18 ms instead of 14.
+  - **How it was measured.** PostgreSQL in a container with 2 processor cores and 1 GB, one asker, median of 7. Ended bookings still have to be removed some day (SEC-018), because they fill the disk.
 
 ## Akshay's reasoning
 

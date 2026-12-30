@@ -119,7 +119,9 @@ export async function tryToBook(
       -- the table before the sale (0024). One NULL in the list would make every berth look taken.
       WHERE b.train_number = $2 AND b.class = $3 AND b.id NOT IN (
         SELECT k.berth_id FROM bookings k
-        WHERE k.run_id = $1 AND k.segments && int4range($4, $5) AND k.status IN ('held', 'confirmed') AND k.berth_id IS NOT NULL
+        -- The CASE says nothing new. It is the key of the index taken_by_run, from which PostgreSQL knows how many berths are taken on this run (migration 0016).
+        WHERE k.run_id = $1 AND CASE WHEN k.status IN ('held', 'confirmed') THEN k.run_id END = $1
+          AND k.segments && int4range($4, $5) AND k.status IN ('held', 'confirmed') AND k.berth_id IS NOT NULL
       )
       ORDER BY CASE WHEN $8 THEN random() END, b.coach, b.number
       LIMIT 1

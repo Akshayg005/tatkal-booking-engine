@@ -91,9 +91,7 @@ test('it finds the first berth that is free, or any free one, exactly as a slow 
 test('the rule for joining the line does as little, also on a connection that has joined many times while the train was emptier', async (t) => {
   await asOwner(async (owner) => {
     const runs = await addRuns(owner, BERTHS);
-    const plans: Step[] = [];
-    owner.on('notice', ({ message = '' }) => { if (message.includes('plan:')) plans.push((JSON.parse(message.slice(message.indexOf('{'))) as { Plan: Step }).Plan); });
-    await owner.query("LOAD 'auto_explain'"); // Tells this connection how each statement ran, also those inside a function.
+    const plans = await listenForPlans(owner);
     await owner.query('BEGIN');
     try {
       await owner.query('ANALYZE bookings, berths'); // Nothing is sold on this train yet.
@@ -104,11 +102,7 @@ test('the rule for joining the line does as little, also on a connection that ha
       await plant(owner, runs, fullTrain.filter(({ berth }) => berth > BERTHS / 2));
       for (const statistics of ['old', 'fresh']) {
         if (statistics === 'fresh') await owner.query('ANALYZE bookings, berths');
-        for (const setting of ['log_nested_statements = on', 'log_analyze = on', 'log_timing = off', 'log_format = json', 'log_level = notice', 'log_min_duration = 0']) await owner.query(`SET LOCAL auto_explain.${setting}`);
-        plans.length = 0;
-        assert.equal(await join(owner, runs, 0, PARTS), true);
-        await owner.query('SET LOCAL auto_explain.log_min_duration = -1');
-        const handled = Math.max(...plans.map(rowsHandled));
+        const handled = await rowsHandledByJoining(owner, runs, plans);
         t.diagnostic(`${statistics} statistics: ${handled} rows handled at most, in ${plans.length} statements`);
         assert.ok(handled >= BERTHS, 'one of the plans must be that of the rule');
         assert.ok(handled <= 5 * (BERTHS + fullTrain.length), `${handled} rows handled with ${statistics} statistics`);
@@ -140,14 +134,7 @@ test('on a full train it looks at each berth and each booking about once, whatev
       await plant(owner, runs, fullTrain);
       for (const statistics of ['old', 'fresh']) {
         if (statistics === 'fresh') await owner.query('ANALYZE bookings, berths');
-        // The real statement, caught on its way to the database.
-        let caught: { text: string; values: unknown[] } | undefined;
-        const listener = { query: (text: string, values: unknown[]) => { caught = { text, values }; return Promise.resolve({ rows: [{ reused: true }] }); } };
-        await search(listener as unknown as ClientBase, runs, 0, PARTS, 'first');
-        assert.ok(caught);
-        const { rows: [answer] } = await owner.query<{ 'QUERY PLAN': [{ Plan: Step }] }>(`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${caught.text}`, caught.values);
-        assert.ok(answer);
-        const handled = rowsHandled(answer['QUERY PLAN'][0].Plan);
+        const handled = rowsHandled(await planOfSearch(owner, runs));
         t.diagnostic(`${statistics} statistics: ${handled} rows handled, for ${rows} berths and bookings`);
         assert.ok(handled >= BERTHS, 'the plan must be that of the search');
         assert.ok(handled <= 5 * rows, `${handled} rows handled with ${statistics} statistics`);
@@ -155,6 +142,55 @@ test('on a full train it looks at each berth and each booking about once, whatev
     } finally { await owner.query('ROLLBACK'); }
   });
 });
+
+test('many cancelled bookings on this run, beside other full trains, make neither the search nor the first join of a connection read them all', async (t) => {
+  const others = 30_000; // With only the cancelled bookings, or only the other trains, PostgreSQL expects about the right number (0024).
+  await asOwner(async (owner) => {
+    const [runs, full] = [await addRuns(owner, BERTHS), await addRuns(owner, others / PARTS)];
+    const plans = await listenForPlans(owner);
+    await owner.query('BEGIN');
+    try {
+      await plant(owner, runs, fullTrain);
+      for (let times = 0; times < 14; times += 1) await plant(owner, runs, fullTrain.map((sale) => ({ ...sale, status: 'cancelled' })));
+      await plant(owner, full, Array.from({ length: others }, (_, i) => ({ berth: i % (others / PARTS) + 1, from: Math.floor(i * PARTS / others), to: Math.floor(i * PARTS / others) + 1, status: 'confirmed', otherDay: false })));
+      await owner.query('ANALYZE bookings, berths');
+      const plan = await planOfSearch(owner, runs);
+      const searched = rowsHandled(plan);
+      // On a table as small as this one, other ways are quick too. With 1.2 million bookings, only the price of this key was far below that of reading everything (0024).
+      assert.match(JSON.stringify(plan), /"Index Name":"taken_by_run"[^{}]*"Index Cond":"\(CASE /);
+      const joined = await rowsHandledByJoining(owner, runs, plans);
+      t.diagnostic(`${searched} rows handled by the search, ${joined} by the rule for joining, for ${BERTHS + fullTrain.length} berths and taken parts`);
+      for (const handled of [searched, joined]) assert.ok(handled >= BERTHS && handled <= 5 * (BERTHS + fullTrain.length), `${handled} rows handled`);
+    } finally { await owner.query('ROLLBACK'); }
+  });
+});
+
+/** Tells this connection how each statement ran, also those inside a function, as soon as rowsHandledByJoining asks for it. */
+async function listenForPlans(owner: Client): Promise<Step[]> {
+  const plans: Step[] = [];
+  owner.on('notice', ({ message = '' }) => { if (message.includes('plan:')) plans.push((JSON.parse(message.slice(message.indexOf('{'))) as { Plan: Step }).Plan); });
+  await owner.query("LOAD 'auto_explain'");
+  return plans;
+}
+
+async function rowsHandledByJoining(owner: Client, runs: Runs, plans: Step[]): Promise<number> {
+  for (const setting of ['log_nested_statements = on', 'log_analyze = on', 'log_timing = off', 'log_format = json', 'log_level = notice', 'log_min_duration = 0']) await owner.query(`SET LOCAL auto_explain.${setting}`);
+  plans.length = 0;
+  assert.equal(await join(owner, runs, 0, PARTS), true);
+  await owner.query('SET LOCAL auto_explain.log_min_duration = -1');
+  return Math.max(...plans.map(rowsHandled));
+}
+
+async function planOfSearch(owner: Client, runs: Runs): Promise<Step> {
+  // The real statement, caught on its way to the database.
+  let caught: { text: string; values: unknown[] } | undefined;
+  const listener = { query: (text: string, values: unknown[]) => { caught = { text, values }; return Promise.resolve({ rows: [{ reused: true }] }); } };
+  await search(listener as unknown as ClientBase, runs, 0, PARTS, 'first');
+  assert.ok(caught);
+  const { rows: [answer] } = await owner.query<{ 'QUERY PLAN': [{ Plan: Step }] }>(`EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${caught.text}`, caught.values);
+  assert.ok(answer);
+  return answer['QUERY PLAN'][0].Plan;
+}
 
 interface Step { 'Actual Rows': number; 'Actual Loops': number; Plans?: Step[] }
 /** All rows that any step of a plan gave or threw away. Comparing every berth with every booking shows here, although it reads nothing twice. */
