@@ -64,6 +64,10 @@ The pools only help if each connection is free again soon. Before the waiting ro
 - **Its limit.** PostgreSQL keeps the list as a hash table only while it expects it to fit into `work_mem` times `hash_mem_multiplier`, which is 8 MB by default. That was enough for 206,000 taken
   parts on one train and day, and too little for 266,000. Beyond it, each berth is compared with the whole list. One train with 1,440 berths and 60 parts has 86,400 if every part is sold by itself. So
   `work_mem` must not be made much smaller: with 1 MB, that train would be past the limit.
+- **The rule for joining the waitlist had the same problem,** and it matters more there: whoever joins checks that no berth is free while they have the turn of the whole line (0020), so everybody behind them
+  waits too. In one run with 200 people a second for a minute, 30 of 100 of them asking for the waitlist (an assumption), this check and the waiting for the turn took 67 of the 69 seconds that joining took.
+  The rule now makes the same list ([0014-joining-with-one-list.sql](../../migrations/0014-joining-with-one-list.sql)), and gives the same answers. PostgreSQL keeps the plan of such a check for as long as a connection
+  lives, so the test also joins on a connection that has joined many times while the train was emptier.
 
 ## Akshay's reasoning
 

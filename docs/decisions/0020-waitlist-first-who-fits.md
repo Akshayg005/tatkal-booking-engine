@@ -31,6 +31,7 @@ class, could have used it.** New buyers come after everybody who is waiting.
   sees only what was saved before it started: the look must start after the wait. Ordinary buyers do not take this lock.
   It is a row in the table `lines` that only the owner of the tables may lock, so nobody can keep it beyond a transaction. Rows of `lines` must never be
   deleted while their run can still be booked: a turn that is taken at that very moment would lock nothing.
+  The look after the wait makes one list of the taken berths ([0014](../../migrations/0014-joining-with-one-list.sql)), because everybody behind waits for it. Why that matters is in [0024](0024-one-process-and-separate-pools.md).
   The comments in the migrations 0008 and 0010 say that the function with the look must not be in `LANGUAGE sql`. That is too strict: it must only not
   be `STABLE`, because every statement of a `VOLATILE` function sees what was saved before it, in `LANGUAGE sql` too
   ([docs](https://www.postgresql.org/docs/18/xfunc-volatility.html)). Applied migrations are not edited, so the correction is here.

@@ -1,4 +1,5 @@
-// The search for a free berth, tried alone: it finds the right berth, and does little work, whatever PostgreSQL believes about the table.
+// The two searches for a free berth, tried alone: that of the server, and that of the rule that nobody joins the line while a berth is free (0020).
+// They find the right berth, and do little work, whatever PostgreSQL believes about the table.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
@@ -36,21 +37,32 @@ async function plant(owner: Client, { train, today, tomorrow }: Runs, sales: Sal
   await owner.query('SET LOCAL session_replication_role = origin');
 }
 
+const BERTHS = 576;
+/** Each part of each berth is sold by itself. */
+const fullTrain = Array.from({ length: BERTHS * PARTS }, (_, i): Sale => ({ berth: i % BERTHS + 1, from: Math.floor(i / BERTHS), to: Math.floor(i / BERTHS) + 1, status: 'confirmed', otherDay: false }));
+
 const search = (database: ClientBase, { train, today }: Runs, from: number, to: number, choice: 'first' | 'random') => tryToBook(database, { runId: today, fromStop: from, toStop: to },
   { train, date: DATE, class: 'SL', from: STATIONS[from] ?? '', to: STATIONS[to] ?? '', passengerName: 'Asha' }, randomUUID(), choice, 300);
 
+/** Asks for a place in line, as the server does. The table refuses it if a berth is free. */
+async function join(owner: Client, { train, today }: Runs, from: number, to: number, berthClass = 'SL'): Promise<boolean> {
+  const { rowCount } = await owner.query(`INSERT INTO public.bookings (train_number, run_id, class, from_stop, to_stop, passenger_name, idempotency_key, status)
+    VALUES ($1, $2, $5, $3, $4, 'Asha', gen_random_uuid(), 'waiting')`, [train, today, from, to, berthClass]);
+  return rowCount === 1;
+}
+
 test('it finds the first berth that is free, or any free one, exactly as a slow search by hand does', async (t) => {
-  const BERTHS = 3; // Few, so that "sold out" comes up often too.
-  const sale = fc.record({ berth: fc.integer({ min: 1, max: BERTHS }), journey, status: fc.constantFrom('held', 'confirmed', 'confirmed', 'expired', 'cancelled', 'waiting'), otherDay: fc.nat({ max: 4 }).map((n) => n === 0) })
+  const FEW = 3; // Few, so that "sold out" comes up often too.
+  const sale = fc.record({ berth: fc.integer({ min: 1, max: FEW }), journey, status: fc.constantFrom('held', 'confirmed', 'confirmed', 'expired', 'cancelled', 'waiting'), otherDay: fc.nat({ max: 4 }).map((n) => n === 0) })
     .map(({ journey: { from, to }, ...rest }): Sale => ({ ...rest, from, to }));
   const clashes = (a: Sale, b: { from: number; to: number }) => KEEPS_A_BERTH.includes(a.status) && a.from < b.to && b.from < a.to;
   const seen = { free: 0, soldOut: 0 };
   await asOwner(async (owner) => {
-    const runs = await addRuns(owner, BERTHS);
+    const runs = await addRuns(owner, FEW);
     await fc.assert(fc.asyncProperty(fc.array(sale, { maxLength: 40, size: 'max' }), journey, fc.boolean(), async (tries, { from, to }, counted) => {
       const sales: Sale[] = []; // The database refuses overlapping sales, so they are left out here.
       for (const next of tries) if (!KEEPS_A_BERTH.includes(next.status) || !sales.some((each) => each.berth === next.berth && each.otherDay === next.otherDay && clashes(each, next))) sales.push(next);
-      const free = Array.from({ length: BERTHS }, (_, i) => i + 1).filter((berth) => !sales.some((each) => !each.otherDay && each.berth === berth && clashes(each, { from, to })));
+      const free = Array.from({ length: FEW }, (_, i) => i + 1).filter((berth) => !sales.some((each) => !each.otherDay && each.berth === berth && clashes(each, { from, to })));
       await owner.query('BEGIN');
       try {
         await plant(owner, runs, sales);
@@ -66,12 +78,43 @@ test('it finds the first berth that is free, or any free one, exactly as a slow 
           }
           await owner.query('ROLLBACK TO before');
         }
+        assert.equal(await join(owner, runs, from, to), free.length === 0, `${free.length} berths are free, so nobody may join the line if that is not 0, and everybody if it is`);
+        assert.equal(await join(owner, runs, from, to, '3A'), false, 'somebody waits for a class with a free berth, because another class is full');
       } finally { await owner.query('ROLLBACK'); }
       seen[free.length === 0 ? 'soldOut' : 'free'] += 1;
     }), { numRuns: 300 });
   });
   t.diagnostic(JSON.stringify(seen));
   assert.ok(seen.free > 20 && seen.soldOut > 20, `both answers must come up often: ${JSON.stringify(seen)}`);
+});
+
+test('the rule for joining the line does as little, also on a connection that has joined many times while the train was emptier', async (t) => {
+  await asOwner(async (owner) => {
+    const runs = await addRuns(owner, BERTHS);
+    const plans: Step[] = [];
+    owner.on('notice', ({ message = '' }) => { if (message.includes('plan:')) plans.push((JSON.parse(message.slice(message.indexOf('{'))) as { Plan: Step }).Plan); });
+    await owner.query("LOAD 'auto_explain'"); // Tells this connection how each statement ran, also those inside a function.
+    await owner.query('BEGIN');
+    try {
+      await owner.query('ANALYZE bookings, berths'); // Nothing is sold on this train yet.
+      // PostgreSQL keeps the plan of a statement inside a function for as long as the connection lives, and after five times it may settle on one plan for all.
+      for (let i = 0; i < 7; i += 1) assert.equal(await join(owner, runs, 0, PARTS), false);
+      await plant(owner, runs, fullTrain.filter(({ berth }) => berth <= BERTHS / 2));
+      for (let i = 0; i < 7; i += 1) assert.equal(await join(owner, runs, 0, PARTS), false);
+      await plant(owner, runs, fullTrain.filter(({ berth }) => berth > BERTHS / 2));
+      for (const statistics of ['old', 'fresh']) {
+        if (statistics === 'fresh') await owner.query('ANALYZE bookings, berths');
+        for (const setting of ['log_nested_statements = on', 'log_analyze = on', 'log_timing = off', 'log_format = json', 'log_level = notice', 'log_min_duration = 0']) await owner.query(`SET LOCAL auto_explain.${setting}`);
+        plans.length = 0;
+        assert.equal(await join(owner, runs, 0, PARTS), true);
+        await owner.query('SET LOCAL auto_explain.log_min_duration = -1');
+        const handled = Math.max(...plans.map(rowsHandled));
+        t.diagnostic(`${statistics} statistics: ${handled} rows handled at most, in ${plans.length} statements`);
+        assert.ok(handled >= BERTHS, 'one of the plans must be that of the rule');
+        assert.ok(handled <= 5 * (BERTHS + fullTrain.length), `${handled} rows handled with ${statistics} statistics`);
+      }
+    } finally { await owner.query('ROLLBACK'); }
+  });
 });
 
 test('one booking without a berth does not make the whole train look sold out', async () => {
@@ -83,18 +126,18 @@ test('one booking without a berth does not make the whole train look sold out', 
     await owner.query(`INSERT INTO bookings (train_number, run_id, class, from_stop, to_stop, passenger_name, idempotency_key, status, fare_paise)
       VALUES ($1, $2, 'SL', 0, $3, 'other', gen_random_uuid(), 'confirmed', 15000)`, [runs.train, runs.today, PARTS]);
     assert.notEqual(await search(owner, runs, 0, PARTS, 'first'), 'sold_out');
+    assert.equal(await join(owner, runs, 0, PARTS), false, 'somebody joined the line although both berths are free');
   });
 });
 
 test('on a full train it looks at each berth and each booking about once, whatever PostgreSQL last counted', async (t) => {
-  const BERTHS = 576;
   const rows = BERTHS + BERTHS * PARTS;
   await asOwner(async (owner) => {
     const runs = await addRuns(owner, BERTHS);
     await owner.query('BEGIN');
     try {
       await owner.query('ANALYZE bookings, berths'); // Nothing is sold on this train yet.
-      await plant(owner, runs, Array.from({ length: BERTHS * PARTS }, (_, i) => ({ berth: i % BERTHS + 1, from: Math.floor(i / BERTHS), to: Math.floor(i / BERTHS) + 1, status: 'confirmed', otherDay: false })));
+      await plant(owner, runs, fullTrain);
       for (const statistics of ['old', 'fresh']) {
         if (statistics === 'fresh') await owner.query('ANALYZE bookings, berths');
         // The real statement, caught on its way to the database.
