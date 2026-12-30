@@ -3,15 +3,20 @@ import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { Busy, type Pools } from './db.ts';
 import { isSigned, signMessage } from './payment-signature.ts';
 
+declare module 'fastify' {
+  interface FastifyReply { ticketIfBusy: string | undefined }
+}
+
 const TURN = 60; // Seconds for which a turn stays open after it has come.
 const OLDEST_TICKET = 3_600; // Seconds. Otherwise a door that keeps stopping would keep a turn open for ever.
 const LONGEST_PAUSE = 30; // Seconds until somebody asks again, however long the line is. The train may be full by then.
 const SAVE_EVERY = 1_000; // Milliseconds.
+export const TICKET = 'queue-ticket'; // The header, in requests and in answers.
 
 /** What is saved: how far the door is, the last number given out, and the highest one that may be given out before the next save. */
 export interface Numbers { door: number; given: number; reserved: number }
 export interface QueueOptions { perSecond: number; secret: string }
-export type Answer = { turn: true } | { turn: false; ahead: number; askAgainInSeconds: number; ticket: string };
+export type Answer = { turn: true; ticket: string } | { turn: false; ahead: number; askAgainInSeconds: number; ticket: string };
 
 interface Surroundings extends QueueOptions {
   load: () => Promise<Numbers>;
@@ -31,7 +36,7 @@ export class WaitingRoom {
   #door = 0; // Everybody up to this number may go on. Never beyond the last number.
   #last = 0; // The last number given out.
   #reserved = 0; // No higher number may be given out before the next save.
-  #skip = { after: 0, to: 0 }; // Numbers that the server before this one reserved, and hardly gave to anybody.
+  #skip = { after: 0, to: 0 }; // Numbers that the server before this one reserved, and hardly gave to anybody: from the first (not included) to the second.
   #credit = 1; // How many people the door may let in right now.
   #doors: number[] = []; // Where the door was at the end of each of the last seconds in which it was open.
   #opened = 0; // Milliseconds since the last of these.
@@ -47,7 +52,7 @@ export class WaitingRoom {
     this.#ticked = this.#now();
   }
 
-  /** Says whether it is the turn of whoever asks with this key. If not, they get a ticket, or keep the one they have. */
+  /** Says whether it is the turn of whoever asks with this key. They get a ticket, or keep the one they have. */
   async ask(key: string, ticket: string | undefined): Promise<Answer> {
     // In a sudden crowd, wait for the next numbers to be saved as taken. That takes a few milliseconds, and each save reserves more than the one before.
     for (let tries = 0; tries < 3 && this.#ready && !this.#away && this.#last >= this.#reserved; tries += 1) await this.#save();
@@ -55,20 +60,24 @@ export class WaitingRoom {
   }
 
   #answer(key: string, ticket: string | undefined): Answer {
-    if (!this.#ready) throw new Busy();
     const mine = this.#read(key, ticket);
-    // A number that this server has not reached comes from another one. Without this, the door would never get there.
-    this.#last = Math.max(this.#last, mine ?? 0);
-    if (mine !== undefined) return mine <= this.#door ? { turn: true } : this.#wait(mine, ticket as string);
-    if (this.#last >= this.#reserved) throw new Busy();
+    if (mine) return mine.number <= this.#door ? { turn: true, ticket: mine.ticket } : this.#wait(mine.number, mine.ticket);
+    if (this.#last >= this.#reserved) throw new Busy(); // Also until the saved numbers are read, because both are 0 then, and no ticket counts.
     const straightIn = this.#door === this.#last && this.#credit >= 1 && this.#isOpen();
     this.#last += 1;
     this.#used += 1;
     if (!this.#away && this.#reserved - this.#last < this.#reserveFor(0) / 2) void this.#save();
-    if (!straightIn) return this.#wait(this.#last, `${this.#last}.${signMessage('queue', this.#around.secret, `${this.#last}.${key}`, Math.floor(this.#now() / 1000))}`);
+    const fresh = this.#sign(this.#last, key, Math.floor(this.#now() / 1000));
+    if (!straightIn) return this.#wait(this.#last, fresh);
     this.#door = this.#last;
     this.#credit -= 1;
-    return { turn: true };
+    return { turn: true, ticket: fresh };
+  }
+
+  /** The ticket for somebody who heard "busy" in their turn: the minute starts anew, but the hour does not. Any other ticket stays as it is. */
+  renew(key: string, ticket: string): string {
+    const mine = this.#read(key, ticket);
+    return mine && mine.number <= this.#door ? this.#sign(this.#door, key, mine.seconds) : ticket;
   }
 
   /** Moves the door on, and saves the numbers once a second if they changed. Call it about ten times a second. Never fails. */
@@ -78,12 +87,16 @@ export class WaitingRoom {
     this.#ticked = now;
     if (this.#isOpen()) {
       const { perSecond } = this.#around;
-      if (this.#door >= this.#skip.after) this.#door = Math.max(this.#door, this.#skip.to);
+      this.#jump();
       this.#credit += perSecond * passed / 1000;
       const steps = Math.min(Math.floor(this.#credit), this.#last - this.#door);
       this.#door += steps;
       this.#credit -= steps;
-      if (this.#door === this.#last) this.#credit = Math.min(this.#credit, Math.max(1, perSecond / 10)); // A quiet time does not add up.
+      if (this.#door === this.#last) {
+        this.#credit = Math.min(this.#credit, Math.max(1, perSecond / 10)); // A quiet time does not add up.
+        // Nobody waits, so nobody would stand behind the numbers that this leaves out. After a crash, a large reserve would.
+        if (this.#reserved - this.#last > 4 * perSecond) this.#door = this.#last = this.#reserved - this.#reserveFor(0);
+      }
       this.#opened += passed;
       for (; this.#opened >= 1_000; this.#opened -= 1_000) this.#doors = [...this.#doors, this.#door].slice(-TURN - 1);
     }
@@ -95,21 +108,37 @@ export class WaitingRoom {
     return { door: this.#door, given: this.#last, reserved: this.#reserved };
   }
 
+  /** Leaves out the numbers that nobody has, as soon as nobody known is waiting in front of them. */
+  #jump(): void {
+    if (this.#door >= this.#skip.after) this.#door = Math.max(this.#door, this.#skip.to);
+  }
+
   #isOpen(): boolean {
     return this.#ready && !this.#away && !this.#around.isBusy();
   }
 
-  /** The number on a ticket, if the ticket is ours, for this key, and still good. */
-  #read(key: string, ticket: string | undefined): number | undefined {
-    const [, digits = '', signature = ''] = /^(\d{1,15})\.(.+)$/.exec(ticket ?? '') ?? [];
+  #sign(number: number, key: string, seconds: number): string {
+    return `${number}.${signMessage('queue', this.#around.secret, `${number}.${key}`, seconds)}`;
+  }
+
+  /** What is on a ticket, if the ticket is ours, for this key, and still good. */
+  #read(key: string, ticket = ''): { number: number; seconds: number; ticket: string } | undefined {
+    const [, digits = '', signature = '', seconds] = /^(\d{1,15})\.(t=(\d+),.+)$/.exec(ticket) ?? [];
     if (digits === '' || !isSigned('queue', this.#around.secret, Buffer.from(`${digits}.${key}`), signature, { maxAge: OLDEST_TICKET, now: this.#now() })) return undefined;
     const number = Number(digits);
     const [doorOneTurnAgo = 0] = this.#doors.length > TURN ? this.#doors : [];
-    return number <= doorOneTurnAgo ? undefined : number;
+    // This server never gave out a number above its last one. Believing it would move the end of the line, perhaps out of reach for ever (SEC-046).
+    return number <= doorOneTurnAgo || number > this.#last ? undefined : { number, seconds: Number(seconds), ticket };
+  }
+
+  /** The place of a number in line, without the numbers that nobody has. */
+  #place(number: number): number {
+    const { after, to } = this.#skip;
+    return number <= after ? number : Math.max(after, number - (to - after));
   }
 
   #wait(number: number, ticket: string): Answer {
-    const people = number - this.#door;
+    const people = Math.max(this.#place(number) - this.#place(this.#door), 1);
     return { turn: false, ahead: people - 1, askAgainInSeconds: Math.min(Math.max(Math.ceil(people / this.#around.perSecond), 1), LONGEST_PAUSE), ticket };
   }
 
@@ -132,6 +161,7 @@ export class WaitingRoom {
         [this.#door, this.#last, this.#reserved] = [saved.door, saved.reserved, saved.reserved];
         this.#skip = { after: saved.given, to: saved.reserved };
         this.#savedDoor = saved.door;
+        this.#jump();
         this.#ready = true;
       }
       const numbers = { door: this.#door, given: this.#last, reserved: Math.max(this.#reserved, this.#last + this.#reserveFor(this.#used / seconds)) };
@@ -158,7 +188,7 @@ export function openWaitingRoom(app: FastifyInstance, { queue, sales }: Pools, o
       if (!saved) throw new Error('the table waiting_room must have one row');
       return { door: Number(saved.door), given: Number(saved.given), reserved: Number(saved.reserved) };
     },
-    // With greatest(), a second server that is ahead of this one does not stop it for good. The two do not share a line, though (0022).
+    // With greatest(), a second server that is ahead of this one does not make every save fail. The two do not share a line, though (0022).
     save: ({ door, given, reserved }) => queue.query('UPDATE waiting_room SET door = greatest(door, $1), given = greatest(given, $2), reserved = greatest(reserved, $3)', [door, given, reserved]),
     tell: (problem) => {
       if (problem === undefined) app.log.info('the waiting room is open again');
@@ -171,10 +201,16 @@ export function openWaitingRoom(app: FastifyInstance, { queue, sales }: Pools, o
     await Promise.race([room.tick(), sleep(1_000, undefined, { ref: false })]); // So that the first buyer need not come twice. Without a database, the server starts anyway.
   });
   app.addHook('onClose', (_app, done) => { clearInterval(timer); done(); });
+  app.decorateReply('ticketIfBusy', undefined);
   return async (request, reply) => {
-    const { 'idempotency-key': key, 'queue-ticket': ticket } = request.headers;
-    const answer = await room.ask(String(key).toLowerCase(), ticket as string | undefined);
-    if (answer.turn) return;
+    const { 'idempotency-key': anyCase, [TICKET]: ticket } = request.headers;
+    const key = String(anyCase).toLowerCase();
+    const answer = await room.ask(key, ticket as string | undefined);
+    reply.header(TICKET, answer.ticket); // On every answer from here on, so that nobody who repeats a request loses their place.
+    if (answer.turn) {
+      reply.ticketIfBusy = room.renew(key, answer.ticket);
+      return;
+    }
     const { ahead, askAgainInSeconds } = answer;
     return reply.code(202).header('retry-after', String(askAgainInSeconds)).send({ status: 'queued', ahead, askAgainInSeconds, ticket: answer.ticket });
   };

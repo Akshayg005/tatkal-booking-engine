@@ -143,7 +143,7 @@ is it `expired`, and its berth free. Cancelling frees the berth at once. Cancell
 ### Wait for your turn in the rush
 
 Code: [waiting-room.ts](../src/waiting-room.ts), in front of the flow above. Tests: [waiting-room.test.ts](../tests/waiting-room.test.ts) with a clock of its own, and
-[queue.test.ts](../tests/queue.test.ts) through the server.
+[queue.test.ts](../tests/queue.test.ts) and [adversarial/waiting-room.test.ts](../tests/adversarial/waiting-room.test.ts) through the server.
 
 ```mermaid
 sequenceDiagram
@@ -162,11 +162,12 @@ sequenceDiagram
     end
     Note over S: the door has reached the number: look for a berth
   end
+  Note over S,C: every answer from here on, also 503 and 500,<br/>has the ticket in the header queue-ticket
   Note over S: the saved numbers are not read yet: 503 busy
 ```
 
-The door stops while too many of those let in still wait for a database connection, and while the numbers cannot be saved. A turn stays open for a minute. A ticket that is wrong, too old or
-for another key counts as none, and leads to a new number.
+The door stops while too many of those let in still wait for a database connection, and while the numbers cannot be saved. A turn stays open for a minute, and
+`busy` starts that minute anew. A ticket that is wrong, too old, for another key or with a number that was never given out counts as none, and leads to a new number at the end.
 
 ### Wait in line for a berth
 

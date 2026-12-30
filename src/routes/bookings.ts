@@ -38,6 +38,8 @@ const headers = {
     'queue-ticket': { type: 'string', maxLength: 200 }, // A wrong one counts as none, so it is no error (0022).
   },
 };
+// Fastify checks only the body of an answer, so the header queue-ticket cannot be declared here. The waiting room adds it to every answer of
+// this route from the moment the request has a number (0022).
 const queued = {
   type: 'object',
   additionalProperties: false,

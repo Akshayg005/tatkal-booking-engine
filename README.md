@@ -99,8 +99,8 @@ curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
 ```
 
 Do so until the answer is no longer `queued`. Asking more often does not help, because the people who came first go first. When it is your turn, you have a minute to
-ask. The ticket works only with its own key. Keep sending it when you repeat a request, also after `busy` or no answer. Without it, or when its time is over, you
-get a new place at the end of the line, but never a second booking. Reading, paying and cancelling need no ticket.
+ask. The ticket works only with its own key. Every later answer has it as well, in the header `queue-ticket`. Send the newest one whenever you repeat a request, also after `busy` or no answer. Without
+it, or when its time is over, you get a new place at the end of the line, but never a second booking. Reading, paying and cancelling need no ticket.
 
 This line is only for asking. The waitlist below is the one for a berth.
 

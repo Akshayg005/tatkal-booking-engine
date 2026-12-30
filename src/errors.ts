@@ -1,6 +1,7 @@
 import type { Socket } from 'node:net';
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { isBusy } from './db.ts';
+import { TICKET } from './waiting-room.ts';
 
 const INTERNAL_ERROR = JSON.stringify({
   error: 'internal_error', message: 'Something went wrong on our side. If you send the request again, keep its idempotency-key.',
@@ -22,7 +23,8 @@ export function addErrorHandling(app: FastifyInstance): void {
     }
     if (isBusy(error)) {
       request.log.info('too busy');
-      return reply.code(503).header('retry-after', '1').send({ error: 'busy', message: 'Too many requests at the moment. Please send the same request again in a second, with the same key, and with your queue-ticket if you have one.' });
+      if (reply.ticketIfBusy !== undefined) reply.header(TICKET, reply.ticketIfBusy); // Their turn starts anew, because it was not their fault.
+      return reply.code(503).header('retry-after', '1').send({ error: 'busy', message: 'Too many requests at the moment. Please send the same request again in a second, with the same key, and with the newest queue-ticket if you have one.' });
     }
     // The connection broke while we were reading the request, so there is nobody left to answer.
     if (error instanceof Error && error === request.raw.errored) {
@@ -66,10 +68,12 @@ function sendInternalError(reply: FastifyReply): void {
     reply.raw.destroy();
     return;
   }
+  const ticket = reply.getHeader(TICKET); // The only header worth keeping: without it, a repeat would start again at the end of the line (0022).
   reply.raw.writeHead(500, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(INTERNAL_ERROR),
     connection: 'close',
+    ...(typeof ticket === 'string' && { [TICKET]: ticket }),
   });
   reply.raw.end(INTERNAL_ERROR);
 }

@@ -147,6 +147,7 @@ class ClearRefusal extends Error {}
 
 /** Repeats a request until the answer is a clear one, as a good client does. */
 async function ask(method: 'GET' | 'POST', address: string, failed?: keyof typeof counts, wish?: { key: string; body: object }): Promise<Booking> {
+  let waited = false;
   let ticket: string | undefined; // For the waiting room. The two servers share no line, so their tickets have no common order (0022).
   for (const giveUp = Date.now() + 60_000; ; await sleep(between(50, 300))) {
     if (Date.now() > giveUp) throw new Error(`no clear answer from ${address} within a minute`);
@@ -156,10 +157,11 @@ async function ask(method: 'GET' | 'POST', address: string, failed?: keyof typeo
         headers: { connection: 'close', ...(wish && { 'content-type': 'application/json', 'idempotency-key': wish.key }), ...(ticket !== undefined && { 'queue-ticket': ticket }) },
         ...(wish && { body: JSON.stringify(wish.body) }),
       });
-      const answer = await response.json() as Booking & { error?: string; ticket?: string };
+      ticket = response.headers.get('queue-ticket') ?? ticket; // Every answer has the newest one.
+      const answer = await response.json() as Booking & { error?: string };
       if (response.status === 202) {
-        if (ticket === undefined) counts['had to wait for their turn'] += 1;
-        ({ ticket } = answer);
+        if (!waited) counts['had to wait for their turn'] += 1;
+        waited = true;
         continue;
       }
       if (response.ok) return answer;
