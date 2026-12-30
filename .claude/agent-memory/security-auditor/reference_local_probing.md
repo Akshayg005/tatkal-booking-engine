@@ -63,5 +63,8 @@ metadata:
 - Limits that refuse early need a test with few connections, not only with thousands: 60 were enough to shut everybody out. Run the same flood on the
   version before, to see whether a change made it worse.
 - To test an own database that freezes: `docker pause` and `docker unpause` on the own container.
-- The "NOT IN list" search in tryToBook() is fast on an uncounted table but slow once PostgreSQL has counted a run with many dead rows: it then seq-scans. Test both, and under concurrency with the 1 s sales limit, not just one query.
+- The "NOT IN list" search in tryToBook() was fast on an uncounted table of 1.2 million rows and slow after ANALYZE. Test both, and at the 1 s limit with 8 connections. When comparing, change one thing at a time: in SEC-043 two things changed at once, so the cause stayed unknown.
+- Before marking a finding fixed, repeat every row of its evidence, not only the row that the fix names (SEC-042).
 - The load tool (bench/rush.ts) always names its image `tatkal-rush` and its containers `tatkal-rush-<pid>`. Check nobody else is mid-run before touching them, and never delete that image if it is not yours.
+- The waiting room (src/waiting-room.ts) believes a ticket's number once its signature fits, and the number only ever rises and is saved. Test a huge signed number (the QUEUE_SECRET is public in compose.yaml) and a booking_app write of the max number: both wedge the room into "busy for ever", restart-proof, and only the owner can reopen it by raising door. A hard cap at reserved breaks the Gate 5 cross-server test; cap the jump a bounded amount above reserved instead.
+- To drive the room in-process with a clock you control, construct WaitingRoom({perSecond, secret, isBusy, now, load, save}) with your own now()/store; its own tests/waiting-room.test.ts show the pattern. QUEUE_SECRET must be >=16 chars and != PAYMENT_SECRET, else the server will not start.
