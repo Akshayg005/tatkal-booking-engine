@@ -50,6 +50,21 @@ That is at most 18 connections for one server. PostgreSQL allows 100, and the wo
   So before each step the server adds the longest time it can take. If that is too much, the answer is `busy`.
 - **When too many are already waiting for a connection,** the answer is `503` with `busy` at once, instead of an error 500 after 2 seconds.
 
+## Consequence: the search for a free berth
+
+The pools only help if each connection is free again soon. Before the waiting room, the search for a free berth was what filled the database.
+
+- **What happened.** In a run with 125 people a second for 40 seconds (seed 1, one train with 576 berths, 2 processor cores for PostgreSQL), the search took 182 of the 188 seconds that the twelve costliest statements took together.
+  For nearly every search, PostgreSQL read all clashing bookings and compared each berth with each of them. It had counted the table before the sale and believed it to be almost empty.
+- **What did not happen.** Answers became slow all at once, and a change of the plan in the middle of the run seemed to explain that. The plans of that run
+  (`npm run rush -- --people 5000 --seconds 40 --steady --plans file.log`) show the opposite: the plan was the same from the first second, and PostgreSQL never counted the table during the run.
+  The work grew with every berth sold, until both cores were full.
+- **What we do.** The search makes one list of the taken berths and looks each berth up in it (`NOT IN`). The answers are the same, and it no longer matters when the table was last counted.
+  [free-berths.test.ts](../../tests/adversarial/free-berths.test.ts) compares the answers with a search by hand on random sales, and counts the rows that PostgreSQL handles on a full train.
+- **Its limit.** PostgreSQL keeps the list as a hash table only while it expects it to fit into `work_mem` times `hash_mem_multiplier`, which is 8 MB by default. That was enough for 206,000 taken
+  parts on one train and day, and too little for 266,000. Beyond it, each berth is compared with the whole list. One train with 1,440 berths and 60 parts has 86,400 if every part is sold by itself. So
+  `work_mem` must not be made much smaller: with 1 MB, that train would be past the limit.
+
 ## Akshay's reasoning
 
 Not given yet.

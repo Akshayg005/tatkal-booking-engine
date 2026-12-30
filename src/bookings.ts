@@ -115,9 +115,11 @@ export async function tryToBook(
     ), free AS (
       SELECT b.id
       FROM berths b
-      WHERE b.train_number = $2 AND b.class = $3 AND NOT EXISTS (
-        SELECT FROM bookings k
-        WHERE k.run_id = $1 AND k.berth_id = b.id AND k.segments && int4range($4, $5) AND k.status IN ('held', 'confirmed')
+      -- NOT IN makes one list of the taken berths and looks each berth up in it. With NOT EXISTS, PostgreSQL compared every berth with every booking when it had last counted
+      -- the table before the sale (0024). One NULL in the list would make every berth look taken.
+      WHERE b.train_number = $2 AND b.class = $3 AND b.id NOT IN (
+        SELECT k.berth_id FROM bookings k
+        WHERE k.run_id = $1 AND k.segments && int4range($4, $5) AND k.status IN ('held', 'confirmed') AND k.berth_id IS NOT NULL
       )
       ORDER BY CASE WHEN $8 THEN random() END, b.coach, b.number
       LIMIT 1

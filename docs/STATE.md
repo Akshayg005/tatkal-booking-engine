@@ -35,7 +35,8 @@
 - Gate 4, built so far: database connections of their own for sales, joining a waitlist, other requests of buyers, payments and `/health` (SEC-003, SEC-042), `503` with `busy` instead of an error 500 when
   none is free, and a sale that is stuck no longer holds up other buyers.
   The load tool `npm run rush` plays the crowd, and its own tests check it against servers with known delays.
-  Next: a rush without a waiting room, the waiting room, and then only what the profile shows.
+  Measured without a waiting room: the search for a free berth filled the database. It now makes one list of the taken berths (0024).
+  Next: the same runs with that search, then what the profile shows, and the waiting room.
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates
@@ -46,9 +47,8 @@
 - **Clients that lose an answer:** they are safe only if they repeat with the same key. The README and our error answers say so, but
   whoever loses the key cannot find or cancel the booking (SEC-013). Sign-in (Gate 6) should list a user's own bookings.
 - **Gate 4, races:** "rule and retry" and the lock on one berth race again in the big rush, through the whole server (0013).
-- **Gate 4, finding a berth:** on a nearly full train the search looks at every sold berth first. In the query plan demo, on a train
-  with 720 berths, that was 719 of them. It is about ten times slower still while PostgreSQL does not know how large the tables are. The setup step
-  tells it (`ANALYZE`), and whatever loads trains or a large number of bookings later must do the same.
+- **Gate 4, joining a waitlist:** the rule in the table that nobody waits while a berth is free (0010) still compares every berth with every booking when PostgreSQL counted the
+  table before the sale. On a full train with 576 berths that made joining about twice as slow, for one person at a time. Not measured in a rush yet. The search for a free berth no longer has this problem (0024).
 - **Gate 4 or 5, a payment provider that is down for long:** the worker keeps trying in 4 lanes, and a try without any answer takes 5 seconds. So
   it gets through about 48 refunds a minute, and trying 1,000 of them once takes about 21 minutes. They hold up no messages. Once the provider answers
   again, each refund goes out when its next try is due, at most 5 minutes later. If that is too slow, pause the lanes together. One healthy refund behind 40 that

@@ -5,7 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test, type TestContext } from 'node:test';
 import { makePerson, play, type Crowd, type Plan } from '../bench/people.ts';
-import { percentile, summarize } from '../bench/summary.ts';
+import { percentile, summarize, timesOf } from '../bench/summary.ts';
 
 const STATIONS = ['A', 'B', 'C', 'D'];
 const crowd = (people: number, seconds: number, shape: Crowd['shape'] = 'steady'): Crowd => ({ people, seconds, shape, seed: 7, stations: STATIONS });
@@ -102,9 +102,10 @@ test('answers that come while the tool itself is busy are counted as unread, and
   const report = await start(server, crowd(400, 1));
   const summary = summarize([report], 1);
   const busy = report.sent.filter(({ unread }) => unread > 200);
-  t.diagnostic(`${busy.length} of ${report.sent.length} answers may have lain there for more than 200 ms, median ${summary.unread.p50} ms`);
+  const earlier = timesOf(report.sent.filter(({ at, took }) => at + took < 650).map(({ unread }) => unread)); // Read before that time. Afterwards come 160 late requests at once, and so do their answers.
+  t.diagnostic(`${busy.length} of ${report.sent.length} answers may have lain there for more than 200 ms, and the ${earlier.count} from before for ${earlier.p50} ms (median)`);
   assert.ok(busy.length > 60, String(busy.length)); // 400 people a second, and 0.3 seconds for each: about 120 answers were on their way.
-  assert.ok(summary.unread.p50 < 50, String(summary.unread.p50)); // The others are not blamed on the tool.
+  assert.ok(earlier.count > 30 && earlier.p50 < 50, JSON.stringify(earlier)); // These are not blamed on the tool.
   assert.equal(summary.counts, false);
 });
 
