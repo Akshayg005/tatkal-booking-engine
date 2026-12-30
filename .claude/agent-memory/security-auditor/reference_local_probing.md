@@ -63,3 +63,5 @@ metadata:
 - Limits that refuse early need a test with few connections, not only with thousands: 60 were enough to shut everybody out. Run the same flood on the
   version before, to see whether a change made it worse.
 - To test an own database that freezes: `docker pause` and `docker unpause` on the own container.
+- The "NOT IN list" search in tryToBook() is fast on an uncounted table but slow once PostgreSQL has counted a run with many dead rows: it then seq-scans. Test both, and under concurrency with the 1 s sales limit, not just one query.
+- The load tool (bench/rush.ts) always names its image `tatkal-rush` and its containers `tatkal-rush-<pid>`. Check nobody else is mid-run before touching them, and never delete that image if it is not yours.

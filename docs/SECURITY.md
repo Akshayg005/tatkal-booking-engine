@@ -64,6 +64,11 @@ Checked without a finding:
   of the stuck sale got `just_sold`, and its own booking once that was saved.
 - Migration 0012 removed 20,000 invented lines, and `take_turn()` now refuses every class but the four.
 - "busy" tells a client only that many requests are waiting. Nothing has been saved then, and repeating with the same key is safe.
+Seventeenth audit: 2026-12-30, on commits `50bcaec` to `33405fd` (Gate 4: joining gets its own pool, the search and the waitlist use one list, the load tool), in a PostgreSQL container of its own. It re-tested SEC-042 (fixed) and added SEC-043.
+Checked without a finding:
+- Migration 0014 keeps every function's owner, `search_path`, volatility, rights and `SECURITY DEFINER` exactly as before (`check_booking_step()` is an invoker function owned by `booking`; `give_to_the_line()`, `take_turn()` and `lock_payment()` are definer). The triggers are unchanged.
+- Neither user can make somebody wait while a berth is free, or join when a berth is free: through a NULL stop, run or class, a wrong class, `from = to`, a foreign run or train number, or 31 settings that a role may set for itself (`work_mem`, `enable_hashagg`, `jit`, `transform_null_equals`, `plan_cache_mode` and the rest), with the train free and full, one by one and all together. `booking_app` can `ALTER ROLE` only itself; `default_transaction_read_only` then makes every booking fail with 500 (closed), and `repeatable read` is refused by the trigger.
+- The load tool writes nothing personal or secret into a tracked file: profiles go to a mounted folder, plans and numbers to files the user names on the command line, and `pg_stat_statements` keeps 70 characters of each statement without its values. It builds its own containers, network and random passwords, and never reaches the running service or its database.
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -901,7 +906,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-042: sixty connections of one client keep everybody from cancelling, reading or booking
 
 - **Severity:** Medium (High once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/db.ts` lines 36 to 41 and 53 to 57, `src/routes/bookings.ts` lines 64 to 78
 - **Evidence:** Each kind of work now has a few connections, and once 50 requests wait for them, the next one is refused at once. So whoever keeps 50 waiting shuts out everybody else. During each flood, 40 other requests of each kind were sent, for other
   trains:
@@ -917,6 +922,16 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Attack:** One client keeps 60 connections busy with joining a line that nobody else cares about. As long as it goes on, nobody can cancel a booking or see its status, on any train.
 - **Suggested fix:** Give joining a line connections of its own. Tried in a throwaway copy with 2 of them: with 60 and with 300 connections joining, every read and cancellation got a 200, in 181 ms at most. Against floods of the same kind only a limit for each client
   helps, such as at most 5 waiting requests per address, for which the real address must be known first (SEC-015).
+- **Re-tested:** 2026-12-30, sixteenth audit's finding, fixed by commit `11713a9`: joining a line now has a pool of its own (2 connections). With 60 connections joining one line, all 40 reads, 40 cancellations, 40 payments and 40 `/health` of other work got a 200, the slowest 84 ms. With 300 joining, reads and cancellations stayed at 200 (a stray 1 to 3 got 503), against **all** of them 503 before the fix. Payments and `/health` were never touched. Joining itself is refused under its own load, which is the intended limit.
+
+### SEC-043: a run with many cancelled bookings makes every search for a berth read the whole table
+
+- **Severity:** Low today (Medium once deployed)
+- **Status:** open
+- **Location:** `src/bookings.ts` lines 112 to 123 (`tryToBook`), `migrations/0014-joining-with-one-list.sql`
+- **Evidence:** The search for a free berth, and the same check when joining a line, make a list of the taken berths with `NOT IN` (0024), which no longer depends on when PostgreSQL last counted the table. That holds while the table is small or the statistics are stale: on a fresh table of 1.2 million rows, a search took 5 ms. But once the table is counted and one run has many rows, PostgreSQL misjudges how many are held, drops the index and reads the whole table. With one popular train that had about 600,000 cancelled bookings beside 5,000 held, and seven other full trains (1.2 million rows in all), one search took 220 to 270 ms, against 3 to 5 ms with only this train's 50,000 to 200,000 cancelled rows. Under load it is worse: eight connections with the sales limit of one second managed **zero** finished searches a second in the 1.2-million case (40 hit the limit), against about 300 a second once the table was trimmed. An extra statistic over run and status together did not help. Joining a line stayed fast throughout (6 ms), because it looks the taken berths up by run and berth id.
+- **Attack:** A client books and cancels on one train all night (SEC-018), so that run fills with cancelled rows. After PostgreSQL counts the table by itself, every search for a berth on that train reads the whole table, and in the rush those searches time out, so nobody can hold a berth on it.
+- **Suggested fix:** Remove old cancelled and expired bookings (the job already wanted for SEC-018), so a run does not keep millions of dead rows. Consider a partial index, or splitting bookings by run, so the planner keeps to the index. The 16-second case in the note under 0024 needs `work_mem` far below the default; a client outside cannot set that, and `booking_app` setting it hurts only itself (I measured 317 ms, not 16 s).
 - **Re-tested:** not yet
 
 <!-- Format for each finding:
