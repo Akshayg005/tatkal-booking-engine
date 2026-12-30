@@ -1,35 +1,83 @@
 import type { preHandlerHookHandler } from 'fastify';
-import { Pool } from 'pg';
+import { Pool, type PoolClient, type PoolConfig } from 'pg';
+
+const OPENING = 2_500; // Milliseconds until opening a new connection has failed. Short enough for a clean shutdown.
+
+/** Too much is going on. The request can be sent again as it is. */
+export class Busy extends Error {}
+
+type Callback = (error: Error | undefined, client: PoolClient | undefined, done: (release?: Error | boolean) => void) => void;
+
+/**
+ * A pool in which a request may wait for a connection for a shorter time than it takes to open one. pg has a single limit for both. With a short one, a server
+ * in a flood breaks off every connection just before it is open, and ends up with none (SEC-045). Here only the request gives up, and the next one gets the connection.
+ */
+export class ImpatientPool extends Pool {
+  readonly #wait: number;
+  #waiting = 0;
+
+  constructor(options: PoolConfig, wait: number) {
+    super({ ...options, connectionTimeoutMillis: OPENING });
+    this.#wait = wait;
+  }
+
+  /** Requests that wait right now. pg's own waitingCount also has those that gave up. */
+  get waiting(): number {
+    return this.#waiting;
+  }
+
+  override connect(): Promise<PoolClient>;
+  override connect(callback: Callback): void; // pg's own query() uses this one.
+  override connect(callback?: Callback): Promise<PoolClient> | undefined {
+    const connected = this.#connect();
+    if (!callback) return connected;
+    connected.then((client) => callback(undefined, client, client.release.bind(client)), (error: Error) => callback(error, undefined, () => undefined));
+    return undefined;
+  }
+
+  #connect(): Promise<PoolClient> {
+    return new Promise((resolve, reject) => {
+      let waits = true;
+      const stop = () => { waits = false; this.#waiting -= 1; clearTimeout(timer); };
+      const timer = setTimeout(() => { stop(); reject(new Busy()); }, this.#wait);
+      this.#waiting += 1;
+      super.connect().then(
+        (client) => { if (waits) { stop(); resolve(client); } else client.release(); },
+        (error: Error) => { if (waits) { stop(); reject(error); } },
+      );
+    });
+  }
+}
 
 interface Limits {
   max?: number; // Connections.
-  wait?: number; // Milliseconds until a request gives up waiting for a free connection. pg's own default waits forever.
+  wait?: number; // Milliseconds until a request gives up waiting for a free connection.
   statement?: number; // Milliseconds until PostgreSQL gives up on a slow query.
   lock?: number; // Milliseconds that a query may wait for somebody else's unfinished change. Without it, only the limit above counts.
 }
 
 /** A set of open database connections that requests share. */
-export function createPool(databaseUrl: string, { max = 10, wait = 2_000, statement = 2_000, lock }: Limits = {}): Pool {
-  return new Pool({
+export function createPool(databaseUrl: string, { max = 10, wait = 2_000, statement = 2_000, lock }: Limits = {}): ImpatientPool {
+  return new ImpatientPool({
     connectionString: databaseUrl,
     max,
-    connectionTimeoutMillis: wait,
+    idleTimeoutMillis: 0, // Never close a connection because nobody needs it right now. See keepOpen().
     statement_timeout: statement,
     query_timeout: statement + 500, // We stop waiting if PostgreSQL itself has gone quiet.
     ...(lock !== undefined && { lock_timeout: lock }),
     // A transaction that we forgot keeps its locks. PostgreSQL then closes the connection, so never give it back to the pool: release(true).
     idle_in_transaction_session_timeout: 5_000,
-  });
+  }, wait);
 }
 
 /** Connections of their own for each kind of work, so that none can starve the others (0024). */
 export interface Pools {
-  sales: Pool; // Finding and holding a berth.
-  joining: Pool; // Joining the waitlist, which waits for the turn (0020).
-  buyers: Pool; // Reading and cancelling.
-  payments: Pool;
-  health: Pool;
-  queue: Pool; // Saving the numbers of the waiting room (0022). A slow save must not hold up /health, nor the other way around.
+  sales: ImpatientPool; // Finding and holding a berth.
+  joining: ImpatientPool; // Joining the waitlist, which waits for the turn (0020).
+  buyers: ImpatientPool; // Reading and cancelling.
+  payments: ImpatientPool;
+  health: ImpatientPool;
+  queue: ImpatientPool; // Saving the numbers of the waiting room (0022). A slow save must not hold up /health, nor the other way around.
 }
 
 /** The sizes are starting points. The measurements of Gate 4 decide. */
@@ -46,21 +94,25 @@ export function createPools(databaseUrl: string): Pools {
   };
 }
 
-/** Too much is going on. The request can be sent again as it is. */
-export class Busy extends Error {}
-
-// What pg says when no connection became free in time, and when a new one could not be opened in time.
-const NO_CONNECTION = ['timeout exceeded when trying to connect', 'Connection terminated due to connection timeout'];
-
-/** True if a request got no turn, as opposed to a database that refuses us or that fails. Nothing was done, so the request can be sent again. */
-export function isBusy(error: unknown): boolean {
-  return error instanceof Busy || (error instanceof Error && NO_CONNECTION.includes(error.message));
+/**
+ * Opens all connections, and then once a second those that were lost meanwhile. Otherwise the first requests of a rush would have to wait
+ * for that (SEC-045). Never fails, so the server also starts without a database.
+ */
+export async function keepOpen(pools: Pools): Promise<void> {
+  const openMissing = () => Promise.all((Object.values(pools) as Pool[]).map(async (pool) => {
+    const missing = pool.options.max - pool.totalCount;
+    if (missing === 0) return;
+    // The pool hands out its idle connections first, so ask for these as well. All of them go back at once.
+    await Promise.all(Array.from({ length: pool.idleCount + missing }, () => pool.connect().then((client) => client.release(), () => undefined)));
+  }));
+  await openMissing();
+  setInterval(() => void openMissing(), 1_000).unref();
 }
 
 /** Refuses a request at once if this many are waiting for a connection already. Joining them would only make everybody wait longer. */
-export function refuseWhenBusy(pool: Pool, most = 50): preHandlerHookHandler {
+export function refuseWhenBusy(pool: ImpatientPool, most = 50): preHandlerHookHandler {
   return (_request, _reply, done) => {
-    done(pool.waitingCount >= most ? new Busy() : undefined);
+    done(pool.waiting >= most ? new Busy() : undefined);
   };
 }
 

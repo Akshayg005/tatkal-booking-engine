@@ -83,15 +83,16 @@ walks straight in and then hears `busy` would come back without a number, and en
 ### If the numbers are ever wrong
 
 `booking_app` can only raise the numbers, so whoever gets hold of its password could write huge ones, and the door would never get there. Only the owner of the tables can lower them. Stop the server first,
-because it keeps the numbers in memory and would write them again:
+because it keeps the numbers in memory and would write them again. Before the last step, set a new `QUEUE_SECRET` in `compose.yaml`, for example from
+`node -p "crypto.randomUUID()"`. Then every ticket from before counts as none, and if the secret had leaked, nobody can sign tickets with it any more:
 
 ```sh
 docker compose stop app
 docker compose exec db psql -U booking -d booking -c "ALTER TABLE waiting_room DISABLE TRIGGER only_upwards; UPDATE waiting_room SET door = 0, given = 0, reserved = 0; ALTER TABLE waiting_room ENABLE TRIGGER only_upwards;"
-docker compose start app
+docker compose up --detach app
 ```
 
-The line begins anew (tried with the whole system on 2026-12-30). Tickets from before no longer mean anything certain: most count as none, and a few may get in early. No booking is touched.
+The line begins anew (tried with the whole system on 2026-12-30). Everybody who was waiting gets a new number. No booking is touched.
 
 ### Known limits
 

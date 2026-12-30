@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { TestContext } from 'node:test';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
-import type { Pool } from 'pg';
-import { createPool, createPools, type Pools } from '../src/db.ts';
+import { createPool, createPools, type ImpatientPool, type Pools } from '../src/db.ts';
 import { signMessage } from '../src/payment-signature.ts';
 import type { Payment } from '../src/payments.ts';
 import { DATABASE_SERVER } from './database-server.ts';
@@ -32,7 +31,7 @@ export const DEAD_DATABASE_URL = 'postgres://booking:secret-password@127.0.0.1:1
 export const withNewKey = () => ({ 'idempotency-key': randomUUID() });
 
 /** One pool for everything, for tests that need it in their own hands. */
-export const allFrom = (pool: Pool): Pools => ({ sales: pool, joining: pool, buyers: pool, payments: pool, health: pool, queue: pool });
+export const allFrom = (pool: ImpatientPool): Pools => ({ sales: pool, joining: pool, buyers: pool, payments: pool, health: pool, queue: pool });
 
 /**
  * Connections on which a sale waits for another one until PostgreSQL gives up after 2 seconds, and not only for 0.2 seconds. For tests in which several

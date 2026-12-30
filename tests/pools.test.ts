@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Pool } from 'pg';
 import { buildApp } from '../src/app.ts';
 import { book, type Booking } from '../src/bookings.ts';
-import { createPools } from '../src/db.ts';
+import { Busy, createPool, createPools, keepOpen, type Pools } from '../src/db.ts';
 import { DATABASE_URL, DEAD_DATABASE_URL, PAYMENT_SECRET, appForTest, sendPayment } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
@@ -55,6 +55,67 @@ for (const full of ['sales', 'joining', 'buyers', 'payments', 'health', 'queue']
   });
 }
 
+/** Connections that are open, for each kind of work. A connection still on its way counts as well, so wait until all are idle. */
+const idle = (pools: Pools) => Object.values(pools as unknown as Record<string, Pool>).map((pool) => pool.idleCount);
+const sizes = (pools: Pools) => Object.values(pools as unknown as Record<string, Pool>).map((pool) => pool.options.max);
+
+test('SEC-045: every connection is open before the first request, stays open, and comes back by itself after a restart of the database', { timeout: 20_000 }, async (t) => {
+  const { pools, answers } = await setUp(t);
+  for (const pool of Object.values(pools) as Pool[]) assert.equal(pool.options.idleTimeoutMillis, 0);
+  const pids = new Set<number>();
+  for (const pool of Object.values(pools) as Pool[]) pool.on('connect', (client) => { pids.add((client as unknown as { processID: number }).processID); });
+  await keepOpen(pools);
+  assert.deepEqual(idle(pools), sizes(pools));
+  const first = [...pids];
+  assert.equal(first.length, sizes(pools).reduce((sum, size) => sum + size));
+  const spared = first.slice(0, 3); // Some are idle while the others are missing, and must not be handed out instead of opening new ones.
+  await asOwner((owner) => owner.query('SELECT pg_terminate_backend(pid) FROM unnest($1::integer[]) AS pid', [first.slice(3)]));
+  while (idle(pools).reduce((sum, count) => sum + count) > spared.length) await sleep(1);
+  await sleep(2_500); // Nobody asks for anything meanwhile.
+  assert.deepEqual(idle(pools), sizes(pools));
+  assert.equal(pids.size, 2 * first.length - spared.length, 'those that were still open must be kept, and no more than needed opened');
+  assert.equal(await answers.sales(), 201);
+});
+
+test('SEC-045: opening a connection may take longer than a request waits, and the next request gets it', { timeout: 10_000 }, async (t) => {
+  const { hostname, port } = new URL(DATABASE_URL);
+  const slow = net.createServer((near) => {
+    const far = net.connect(Number(port), hostname);
+    for (const socket of [near, far]) socket.on('error', () => undefined).on('close', () => { near.destroy(); far.destroy(); });
+    near.pipe(far);
+    setTimeout(() => far.pipe(near), 1_000); // PostgreSQL's first answer takes a second.
+  }).listen(0, '127.0.0.1');
+  await once(slow, 'listening');
+  const url = new URL(DATABASE_URL);
+  url.port = String((slow.address() as net.AddressInfo).port);
+  url.hostname = '127.0.0.1';
+  const pool = createPool(url.href, { max: 1, wait: 300 });
+  t.after(async () => { await pool.end(); slow.close(); });
+  let opened = 0;
+  pool.on('connect', () => { opened += 1; });
+  const start = performance.now();
+  await assert.rejects(Promise.all([pool.query('SELECT 1'), pool.connect()]), Busy);
+  assert.ok(performance.now() - start < 800, 'a request waited until the connection was open');
+  await assert.rejects(pool.query('SELECT 1'), Busy); // Waits behind the two that gave up, and gives up as well.
+  assert.equal(pool.waiting, 0);
+  while (opened === 0) await sleep(10);
+  assert.deepEqual((await pool.query<{ n: number }>('SELECT 2 AS n')).rows, [{ n: 2 }]);
+  assert.deepEqual([opened, pool.totalCount, pool.idleCount, pool.waiting], [1, 1, 1, 0]);
+});
+
+test('SEC-045: without a database, opening the connections neither fails nor holds up the start for long', { timeout: 10_000 }, async (t) => {
+  const silent = net.createServer(() => undefined).listen(0, '127.0.0.1');
+  await once(silent, 'listening');
+  t.after(() => silent.close());
+  for (const address of [DEAD_DATABASE_URL, `postgres://booking_app:none@127.0.0.1:${(silent.address() as net.AddressInfo).port}/none`]) {
+    const pools = createPools(address);
+    const start = performance.now();
+    await keepOpen(pools);
+    assert.ok(performance.now() - start < 3_000);
+    await Promise.all((Object.values(pools) as Pool[]).map((pool) => pool.end()));
+  }
+});
+
 test('sixty people who wait for their turn to join a line keep nobody from reading or cancelling a booking', { timeout: 10_000 }, async (t) => {
   const { app, pools, full, buy } = await setUp(t);
   const mine = await Promise.all(Array.from({ length: 5 }, async () => (await buy()).json<Booking>().id));
@@ -62,9 +123,9 @@ test('sixty people who wait for their turn to join a line keep nobody from readi
     await slow.query('BEGIN');
     await slow.query("SELECT take_turn((SELECT id FROM runs WHERE train_number = $1), 'SL')", [full]);
     const joining = Array.from({ length: 60 }, () => buy(randomUUID(), { train: full, waitlist: true }));
-    while (pools.joining.waitingCount < 5) await sleep(1);
+    while (pools.joining.waiting < 5) await sleep(1);
     const answers = await Promise.all(mine.flatMap((id) => [app.inject({ method: 'GET', url: `/bookings/${id}` }), app.inject({ method: 'POST', url: `/bookings/${id}/cancel` })]));
-    assert.ok(pools.joining.waitingCount > 0, 'nobody was waiting any more');
+    assert.ok(pools.joining.waiting > 0, 'nobody was waiting any more');
     assert.deepEqual(new Set(answers.map(({ statusCode }) => statusCode)), new Set([200]));
     await slow.query('ROLLBACK');
     await Promise.all(joining);
@@ -87,9 +148,9 @@ test('when many are waiting for a connection already, the next one is refused at
   const { pools, buy } = await setUp(t);
   await whileFull(pools.sales, async () => {
     const waiting = Array.from({ length: 50 }, () => buy());
-    while (pools.sales.waitingCount < 50) await sleep(1);
+    while (pools.sales.waiting < 50) await sleep(1);
     assert.equal((await buy()).statusCode, 503);
-    assert.equal(pools.sales.waitingCount, 50); // They still wait, so the last one did not wait with them.
+    assert.equal(pools.sales.waiting, 50); // They still wait, so the last one did not wait with them.
     await Promise.all(waiting);
   });
 });

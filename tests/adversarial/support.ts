@@ -10,6 +10,7 @@ export interface Wire {
   cut(): void; // Every open connection drops.
   refuse(on: boolean): void; // New connections are dropped at once.
   freeze(on: boolean): void; // Connections stay open, but answers wait until the freeze ends.
+  connections(): number; // How many are open right now.
   queriesSeen(): number; // How many times "SELECT 1" was sent to the database.
 }
 
@@ -69,6 +70,7 @@ export async function openWire(t: TestContext): Promise<Wire> {
       for (const send of held) send();
       held = [];
     },
+    connections: () => sockets.size / 2, // One on each side.
     queriesSeen: () => queries,
   };
 }

@@ -961,7 +961,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-045: in a flood the server loses its database connections and cannot open new ones
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** open (fixed in the commit that adds this note, not yet re-tested)
 - **Location:** `src/db.ts`, `createPool`
 - **Evidence:** With 800 connections joining a line, the server had only 1 database connection open, and 43 to 46 people got a place (3 runs). In a throwaway copy that opened all connections before listening and never closed idle ones, 18 stayed open and 310 to 332 people got a place (2 runs). With 300
   connections it happened in some runs only: 47 to 71 places instead of about 490. Probably opening a connection takes longer than its limit of 500 ms while Node is busy with requests. That is not proven.
@@ -972,7 +972,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-046: one ticket with a huge number shuts the booking door for ever
 
 - **Severity:** Medium today (High once deployed, Critical if the example `QUEUE_SECRET` is kept)
-- **Status:** open
+- **Status:** open (fixed in `304d69f`, not yet re-tested)
 - **Location:** `src/waiting-room.ts` lines 60 to 61 (`this.#last = Math.max(this.#last, mine ?? 0)`) and 103 to 111 (`#read`), `migrations/0015-waiting-room.sql` (the `only_upwards` trigger), `compose.yaml` line 69
 - **Evidence:** The number on a ticket is believed as soon as its signature fits, and it raises the last number given out, with no upper check but the 15 digits the regex allows. Against my own server I sent one ticket signed with the public `local-only-queue-secret` for the number 999,999,999,999,999. At once `given` jumped to that number and `reserved` just past it (`{ door: 109, given: 999999999999999, reserved: 1000000000000099 }`), and every newcomer heard `queued` with about 10^15 people ahead. The saved numbers only go up and survive a restart, even with a new secret (`given: 1000000000000100` after it). The same wedge is reachable by a `booking_app` database write (its only right on the table): after `UPDATE waiting_room SET given = 9007199254740991, reserved = 9007199254740991` and a restart, every newcomer got 503 `busy` for ever, because the door can never reach `reserved`, while `/health` still said ok. The only way out I found needs the owner (not `booking_app`): raising `door` to the last real number lets the waiting people straight through.
 - **Attack:** Somebody who knows the queue secret, which is public in this repository, sends one booking request with a ticket for a number like 10^15. From then on every buyer is told they are 10^15 places back, a restart does not help because the numbers only rise, and only a hand change to the database by the owner can reopen the door.

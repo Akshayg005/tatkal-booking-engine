@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { Pool } from 'pg';
-import { refuseWhenBusy } from '../db.ts';
+import { refuseWhenBusy, type ImpatientPool } from '../db.ts';
 import { WrongSignature, noticeBadRequests } from '../errors.ts';
 import { isSigned } from '../payment-signature.ts';
 import { isReadable, recordPayment, type Payment } from '../payments.ts';
@@ -29,7 +28,7 @@ const received = {
  * Where the payment provider reports payments (0017). Its signature covers the exact bytes, so they are checked before anything
  * reads them as JSON. This is an area of its own, so that all other routes keep the normal reader.
  */
-export function addPaymentRoutes(app: FastifyInstance, pool: Pool, secret: string): void {
+export function addPaymentRoutes(app: FastifyInstance, pool: ImpatientPool, secret: string): void {
   void app.register((area, _options, done) => {
     const signed = new WeakSet<object>();
     const readJson = area.getDefaultJsonParser('error', 'error');

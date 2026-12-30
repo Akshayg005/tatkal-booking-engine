@@ -1,7 +1,7 @@
 import { buildApp } from './app.ts';
 import { stopOnOldTables } from './check-tables.ts';
 import { readConfig } from './config.ts';
-import { createPools } from './db.ts';
+import { createPools, keepOpen } from './db.ts';
 
 const config = readConfig(process.env);
 const pools = createPools(config.databaseUrl);
@@ -31,4 +31,5 @@ await stopOnOldTables(pools.buyers, (reason) => {
   app.log.fatal(reason);
   process.exit(1); // At once, because every request that is answered now could do harm.
 });
+await keepOpen(pools);
 await app.listen({ host: config.host, port: config.port });

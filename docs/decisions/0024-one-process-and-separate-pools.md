@@ -49,6 +49,12 @@ That is at most 19 connections for one server. PostgreSQL allows 100, and the wo
   says to send it again with the same key.
 - **No step starts that could not end in time.** Each step has its own limits, but several long steps in a row could pass the 5 seconds after which a shutdown cuts a request off (SEC-013).
   So before each step the server adds the longest time it can take. If that is too much, the answer is `busy`.
+- **The connections are opened before the server takes requests, and stay open** (SEC-045). By default, a request opens a connection when none is free, and the pool closes it after ten idle seconds. In a flood, opening one
+  took longer than a request may wait. The server then lost its connections and could not open new ones: with 800 clients joining a line at once, it had a single one left, and 43 to 46 people got a place. With all of them open from the start, 310 to 332
+  did. So the server opens them first, and once a second those that are missing, for example after a restart of the database. It also starts if there is no database yet.
+  Opening may take 2.5 seconds, although a request for a berth gives up after half a second. pg has one limit for both, and it is not enough to open the connections early: when all of them were cut in the middle of a
+  flood, only the pools with a limit of 2 seconds got theirs back. Now a request gives up, but the connection is still opened, and the next request gets it.
+  The price: 19 connections that PostgreSQL keeps ready day and night. With 100 allowed, that is enough for four servers and their workers.
 - **When too many are already waiting for a connection,** the answer is `503` with `busy` at once, instead of an error 500 after 2 seconds.
 
 ## Consequence: the search for a free berth

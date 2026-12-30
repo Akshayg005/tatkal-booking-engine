@@ -182,7 +182,7 @@ export class WaitingRoom {
 export function openWaitingRoom(app: FastifyInstance, { queue, sales }: Pools, options: QueueOptions): preHandlerAsyncHookHandler {
   const room = new WaitingRoom({
     ...options,
-    isBusy: () => sales.waitingCount >= sales.options.max,
+    isBusy: () => sales.waiting >= sales.options.max,
     load: async () => {
       const { rows: [saved] } = await queue.query<Record<keyof Numbers, string>>('SELECT door, given, reserved FROM waiting_room');
       if (!saved) throw new Error('the table waiting_room must have one row');

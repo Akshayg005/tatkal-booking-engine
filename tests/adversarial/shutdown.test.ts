@@ -74,6 +74,7 @@ test('the real server answers the request in progress, then exits cleanly', asyn
   child.stdout?.on('data', (chunk: Buffer) => { log += chunk.toString(); });
   const exited = once(child, 'exit');
   await until('the server to listen', () => log.includes('listening'));
+  assert.ok(wire.connections() >= 19, `only ${wire.connections()} connections to the database are open before the first request (SEC-045)`);
 
   assert.match(await get(port, '/health', false), /^200/);
   wire.freeze(true); // The next query waits until we let the answer through.
