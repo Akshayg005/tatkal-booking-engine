@@ -136,6 +136,25 @@ test('the worker\'s database user can only end holds and work through the jobs',
   }
 });
 
+test('SEC-044: settings that a limited user has stored for itself are gone after the next setup', async (t) => {
+  const { name, run } = await setUp(t);
+  await run();
+  const stored = () => asOwner(async (owner) => (await owner.query<{ user: string; everywhere: boolean }>(`
+    SELECT r.rolname AS user, s.setdatabase = 0 AS everywhere FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
+    WHERE r.rolname LIKE 'booking\\_%' AND (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM pg_database WHERE datname = $1)) ORDER BY 1, 2`, [name])).rows);
+  for (const user of ['booking_app', 'booking_worker'] as const) {
+    const pool = createPool(appDatabase(name, user), { max: 1 });
+    await pool.query(`ALTER ROLE ${user} IN DATABASE ${name} SET default_transaction_read_only = on`);
+    await pool.query(`ALTER ROLE ${user} SET application_name = 'left behind'`); // Harmless, because other tests use this user at the same time.
+    const gone = once(pool, 'remove');
+    await pool.end();
+    await gone;
+  }
+  assert.ok((await stored()).length >= 2);
+  await run();
+  assert.deepEqual(await stored(), []);
+});
+
 test('a program whose tables are too old stops, and on newer tables it goes on', async (t) => {
   const { name, folder, write, run } = await setUp(t);
   await write('0001-a.sql', 'SELECT 1');

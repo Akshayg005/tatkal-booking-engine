@@ -16,7 +16,7 @@ interface Migration {
 }
 
 /**
- * Brings the tables up to date, and sets the passwords of the limited users that the server and the worker log in as.
+ * Brings the tables up to date, and prepares the limited users that the server and the worker log in as.
  * Either all new files are applied, or none of them. Returns the names of the files it applied.
  */
 export async function migrate(
@@ -26,8 +26,9 @@ export async function migrate(
   // Users belong to the whole PostgreSQL server, not to one database. Locks do not, so runners for different
   // databases take this one in a database that they all share.
   const shared = new URL(ownerUrl);
+  const database = decodeURIComponent(shared.pathname.slice(1));
   shared.pathname = '/postgres';
-  await underLock(shared.href, lockTimeout, (client) => setPasswords(client, passwords));
+  await underLock(shared.href, lockTimeout, (client) => prepareUsers(client, passwords, database));
   return underLock(ownerUrl, lockTimeout, (client) => applyNewFiles(client, migrations));
 }
 
@@ -90,11 +91,17 @@ async function readMigrations(folder: string): Promise<Migration[]> {
   }));
 }
 
-async function setPasswords(client: Client, passwords: Passwords): Promise<void> {
+/**
+ * Sets the passwords, and removes the settings that a user has stored for itself. PostgreSQL allows everybody to do that, so an intruder could leave
+ * one behind that makes every booking fail, even after the password has changed (SEC-044).
+ */
+async function prepareUsers(client: Client, passwords: Passwords, database: string): Promise<void> {
   for (const [user, password] of Object.entries(passwords)) {
     const found = await client.query('SELECT FROM pg_roles WHERE rolname = $1', [user]);
-    // These two statements cannot take query parameters.
+    // These statements cannot take query parameters.
     if (found.rowCount === 0) await client.query(`CREATE ROLE ${client.escapeIdentifier(user)}`);
     await client.query(`ALTER ROLE ${client.escapeIdentifier(user)} LOGIN PASSWORD ${client.escapeLiteral(password)}`);
+    await client.query(`ALTER ROLE ${client.escapeIdentifier(user)} RESET ALL`);
+    await client.query(`ALTER ROLE ${client.escapeIdentifier(user)} IN DATABASE ${client.escapeIdentifier(database)} RESET ALL`);
   }
 }

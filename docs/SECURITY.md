@@ -950,7 +950,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-044: a setting that the server's database user gives itself outlives the intruder
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** open (fixed in the commit that adds this note, not yet re-tested)
 - **Location:** `src/migrate.ts`, where the setup sets the passwords of both users
 - **Evidence:** Every PostgreSQL user may change its own stored settings. After `ALTER ROLE booking_app SET default_transaction_read_only = on`, the setup ran again without an error, a new server started and `/health` said ok, but every booking got a 500. With an empty `search_path`, the server did not
   start and named a missing migration as the reason. The same works for one database only (`IN DATABASE`). `ALTER ROLE booking_app RESET ALL`, in both forms, repaired it. `booking_app` could not do this to the worker's user. No promise is broken, because nothing is written at all.
@@ -961,7 +961,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-045: in a flood the server loses its database connections and cannot open new ones
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open (fixed in the commit that adds this note, not yet re-tested)
+- **Status:** open (fixed in `ff1b4b4`, not yet re-tested)
 - **Location:** `src/db.ts`, `createPool`
 - **Evidence:** With 800 connections joining a line, the server had only 1 database connection open, and 43 to 46 people got a place (3 runs). In a throwaway copy that opened all connections before listening and never closed idle ones, 18 stayed open and 310 to 332 people got a place (2 runs). With 300
   connections it happened in some runs only: 47 to 71 places instead of about 490. Probably opening a connection takes longer than its limit of 500 ms while Node is busy with requests. That is not proven.
