@@ -46,6 +46,10 @@ The deadline is stored, and a hold lasts five minutes. Nothing has been measured
 - **One train never holds up the others.** A round ends up to 100 holds of any trains, because after a rush many trains have some that end together. If a
   round fails, the worker goes class by class until it finds the one that fails. That class rests, from a second up to a minute, and then gets a quarter
   as many holds at once, down to one, in case it was only too much: on a train with many stops, one freed berth can serve many people in line.
+  After its rest it gets rounds of its own, also while other trains keep ending holds, because in a rush that may not stop for a long time. These rounds take turns with those of the others and get
+  at most a third of the time, because each one that fails can cost two seconds. A hold that somebody is only changing at that moment, such as a payment that is being saved, is
+  skipped, and its class stays with the others.
+  The price: if a class is blocked for long, its rests grow, so its holds are ended up to a minute after nothing is in the way any more.
 
 `POST /bookings` stays, but now it makes a hold: 201 with the status `held`, the price and the deadline. Only a payment confirms it
 (0017). A repeat with the same key gives the same row in whatever state it is by then, also `expired`. Bookings from before this

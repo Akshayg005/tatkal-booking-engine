@@ -234,7 +234,7 @@ sequenceDiagram
   loop every second
     W->>D: end the holds that are over, up to 100 at once, of any trains
     Note over W: if that fails, one class of one train at a time, until the one that fails is found
-    Note over W: that class rests, first for 1 second and at most for 1 minute, and then gets smaller steps
+    Note over W: that class rests, first for 1 second and at most for 1 minute, and then gets smaller steps,<br/>in rounds of its own between those of the others
   end
   loop in 4 lanes for refunds and 4 for messages, until nothing is due, then again every second
     W->>D: take one job that is due, and move its next try into the future

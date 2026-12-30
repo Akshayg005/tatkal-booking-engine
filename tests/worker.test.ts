@@ -299,6 +299,92 @@ test('I2: a class that fails costs the others one round, and then many trains ar
   }, DATABASE);
 });
 
+/** Trains on which a hold ends in every round, as in a rush that never pauses. */
+async function setUpRush(pool: Pool): Promise<{ size: number; hold: () => Promise<unknown> }> {
+  const trains = await Promise.all(Array.from({ length: 5 }, () => addTrain({ stations: ['A', 'B'], berths: 1 }, DATABASE)));
+  return { size: trains.length, hold: () => Promise.all(trains.map((train) => holdBerths(pool, train))) };
+}
+
+test('I2: a class that has failed is tried again soon after its rest, also while holds of other trains keep ending', async (t) => {
+  const { pool, train, hold } = await setUp(t);
+  const impatient = createPool(appDatabase(DATABASE, 'booking_worker'), { statement: 100 });
+  t.after(() => impatient.end());
+  const others = await setUpRush(pool);
+  const { id } = await hold(0);
+  const resting = new Resting();
+  await asOwner(async (rival) => {
+    await rival.query('BEGIN');
+    await rival.query("SELECT take_turn(id, 'SL') FROM runs WHERE train_number = $1", [train]);
+    for (let tries = 0; tries < 2; tries += 1) assert.deepEqual(await expireHolds(impatient, resting), { ended: 0, more: true }); // Together, then by itself.
+    await rival.query('ROLLBACK');
+  }, DATABASE);
+  assert.deepEqual([...resting.values()].map(({ failures }) => failures), [1]);
+  resting.oneByOneUntil = 0; // Lets the time pass.
+  const start = performance.now();
+  for (let ended = others.size; performance.now() - start < 4_000 && await statusOf(pool, id) === 'held';) {
+    if (ended >= others.size) await others.hold(); // Otherwise the last ones are still held.
+    ({ ended } = await expireHolds(impatient, resting));
+  }
+  assert.equal(await statusOf(pool, id), 'expired');
+});
+
+test('a class that has failed takes turns with the others, until it has nothing left to end', async (t) => {
+  const { pool, worker, train, hold } = await setUp(t);
+  const others = await setUpRush(pool);
+  const { id } = await hold(0);
+  const resting = new Resting([[await lineOf(pool, train), { failures: 1, until: 0, atOnce: 25 }]]);
+  const next = async () => {
+    resting.nextTry = 0; // Lets the time pass.
+    for (const each of resting.values()) each.until = 0;
+    return (await expireHolds(worker, resting)).ended;
+  };
+  await others.hold();
+  await asOwner(async (rival) => {
+    await rival.query('BEGIN');
+    await rival.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [id]);
+    assert.equal(await next(), others.size);
+    await others.hold();
+    assert.equal(await next(), 0); // Its turn, but somebody is changing its only hold.
+    assert.equal(await next(), others.size);
+    await rival.query('ROLLBACK');
+  }, DATABASE);
+  assert.deepEqual(await expireHolds(worker), { ended: 1, more: true }); // The other worker, which has a list of its own.
+  await others.hold();
+  assert.equal(await next(), 0); // Its turn again, with nothing left to end.
+  assert.equal(resting.size, 0);
+  assert.equal(await next(), others.size);
+});
+
+test('I2: classes that keep failing never take more than about a third of the time, and the others are still ended together', async (t) => {
+  const { pool } = await setUp(t);
+  const impatient = createPool(appDatabase(DATABASE, 'booking_worker'), { statement: 100 });
+  t.after(() => impatient.end());
+  const others = await setUpRush(pool);
+  const blocked = await Promise.all(Array.from({ length: 6 }, () => addTrain({ stations: ['A', 'B'], berths: 1 }, DATABASE)));
+  for (const train of blocked) await holdBerths(pool, train);
+  const resting = new Resting(await Promise.all(blocked.map(async (train) => [await lineOf(pool, train), { failures: 1, until: 0, atOnce: 25 }] as const)));
+  const rounds: { ended: number; took: number }[] = [];
+  await asOwner(async (rival) => {
+    await rival.query('BEGIN');
+    await rival.query("SELECT take_turn(id, 'SL') FROM runs WHERE train_number = ANY ($1)", [blocked]);
+    for (const end = performance.now() + 3_000; performance.now() < end;) {
+      if (rounds.at(-1)?.ended !== 0) await others.hold(); // After a failure, the last ones are still held.
+      for (const each of resting.values()) each.until = Math.min(each.until, performance.now()); // The worst case: the rest of every one of them is always over.
+      const start = performance.now();
+      const { ended } = await expireHolds(impatient, resting);
+      rounds.push({ ended, took: performance.now() - start });
+    }
+    await rival.query('ROLLBACK');
+  }, DATABASE);
+  const failed = rounds.filter(({ ended }) => ended === 0);
+  const share = failed.reduce((sum, { took }) => sum + took, 0) / 3_000;
+  t.diagnostic(`${failed.length} of ${rounds.length} rounds failed, and took ${Math.round(share * 100)}% of the time`);
+  assert.ok(failed.length >= 3, 'they were not tried again');
+  assert.ok(share < 0.45, `${share}`);
+  assert.ok(rounds.every(({ ended }, i) => ended > 0 || rounds[i + 1]?.ended !== 0), 'two failures in a row');
+  assert.ok(rounds.every(({ ended }) => ended === 0 || ended >= others.size), JSON.stringify(rounds.map(({ ended }) => ended))); // Never one class at a time, because nobody new has failed.
+});
+
 test('I2: holds of a class that take too long together are ended in smaller steps', async (t) => {
   const { pool, worker, train } = await setUp(t, 24);
   await holdBerths(pool, train);

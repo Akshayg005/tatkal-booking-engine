@@ -28,7 +28,7 @@
   overdue holds, pays refunds back and tells passengers, the simulated outside world, and the waitlist. All of them start with the one command.
   `npm run chaos` kills servers, workers and PostgreSQL during all of this, and the data was right afterwards.
   The length of a line no longer matters for freeing a berth. Holds of many trains that are over at the same moment are ended together, and a class whose holds cannot be ended, or
-  only slowly, does not hold up the other trains (SEC-035, SEC-040, SEC-041).
+  only slowly, does not hold up the other trains (SEC-035, SEC-040, SEC-041). It is not forgotten either while the other trains keep ending holds.
   The server and the worker refuse to run on tables that are older than their version, and the server and the simulated provider answer only under their own names.
   Finding a booking or a job by its id no longer reads all holds, everybody in line or all open jobs when PostgreSQL's statistics are from before the rush.
   The security audit and the adversary have finished with it. The demos are ready.
