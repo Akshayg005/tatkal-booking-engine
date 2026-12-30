@@ -7,7 +7,7 @@ const config = readConfig(process.env);
 const pools = createPools(config.databaseUrl);
 const app = buildApp({
   pools, logger: { level: config.logLevel },
-  holdSeconds: config.holdSeconds, paymentSecret: config.paymentSecret, allowedHosts: config.allowedHosts,
+  holdSeconds: config.holdSeconds, paymentSecret: config.paymentSecret, queue: config.queue, allowedHosts: config.allowedHosts,
 });
 
 async function shutdown(signal: string): Promise<void> {

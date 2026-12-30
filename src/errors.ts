@@ -22,7 +22,7 @@ export function addErrorHandling(app: FastifyInstance): void {
     }
     if (isBusy(error)) {
       request.log.info('too busy');
-      return reply.code(503).header('retry-after', '1').send({ error: 'busy', message: 'Too many requests at the moment. Please send the same request again in a second, with the same key.' });
+      return reply.code(503).header('retry-after', '1').send({ error: 'busy', message: 'Too many requests at the moment. Please send the same request again in a second, with the same key, and with your queue-ticket if you have one.' });
     }
     // The connection broke while we were reading the request, so there is nobody left to answer.
     if (error instanceof Error && error === request.raw.errored) {

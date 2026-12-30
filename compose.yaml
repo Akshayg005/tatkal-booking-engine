@@ -65,6 +65,8 @@ services:
       HOST: 0.0.0.0
       # Shared with the simulated payment provider. For local use only: whoever knows it can confirm bookings without paying.
       PAYMENT_SECRET: local-only-payment-secret
+      # Signs the tickets of the waiting room. Whoever knows it can jump the queue. Never the PAYMENT_SECRET.
+      QUEUE_SECRET: local-only-queue-secret
       ALLOWED_HOSTS: 127.0.0.1,localhost,app # The simulated provider calls it "app".
     ports: ["127.0.0.1:3000:3000"]
     depends_on:

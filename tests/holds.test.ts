@@ -144,7 +144,7 @@ test('I2, I6: a transaction that began in time cannot confirm or cancel a hold a
 
 test('a buyer has the time from the settings to pay, and sees the price of the whole journey', async (t) => {
   const { train, wanted } = await setUp(t);
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools: createPools(DATABASE_URL), logger: false, holdSeconds: 77 });
+  const app = buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools: createPools(DATABASE_URL), logger: false, holdSeconds: 77 });
   t.after(() => app.close());
   const response = await app.inject({ method: 'POST', url: '/bookings', headers: withNewKey(), payload: { ...wanted, to: 'C' } });
   assert.equal(response.statusCode, 201, response.body);
@@ -158,7 +158,7 @@ test('a buyer has the time from the settings to pay, and sees the price of the w
 
 test('after the deadline every answer says "held" with a deadline in the past, and "expired" only once the hold is ended', async (t) => {
   const { pool, wanted } = await setUp(t);
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools: createPools(DATABASE_URL), logger: false, holdSeconds: OVER });
+  const app = buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools: createPools(DATABASE_URL), logger: false, holdSeconds: OVER });
   t.after(() => app.close());
   const headers = withNewKey();
   const ask = () => app.inject({ method: 'POST', url: '/bookings', headers, payload: wanted });

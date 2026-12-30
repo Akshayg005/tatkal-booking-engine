@@ -12,7 +12,7 @@ import { book, cancelBooking } from '../src/bookings.ts';
 import { createPool } from '../src/db.ts';
 import { stopOnOldTables } from '../src/check-tables.ts';
 import { MIGRATIONS, migrate } from '../src/migrate.ts';
-import { DATABASE_URL, PASSWORDS, PAYMENT_SECRET, appDatabase, withDatabase } from './helpers.ts';
+import { DATABASE_URL, PASSWORDS, PAYMENT_SECRET, QUEUE_SECRET, appDatabase, withDatabase } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 /** An empty database and an empty migrations folder, both removed after the test. */
@@ -180,7 +180,7 @@ test('the server and the worker do not start on tables from before their version
   for (const [file, user] of [['server.ts', 'booking_app'], ['worker.ts', 'booking_worker']] as const) {
     const { status, stdout } = spawnSync(process.execPath, [fileURLToPath(new URL(`../src/${file}`, import.meta.url))], {
       encoding: 'utf8', timeout: 10_000, env: {
-        ...process.env, DATABASE_URL: appDatabase(name, user), PORT: '1', PAYMENT_SECRET, OUTSIDE_URL: 'http://127.0.0.1:1', OUTSIDE_SECRET: 'only-for-the-tests-as-well',
+        ...process.env, DATABASE_URL: appDatabase(name, user), PORT: '1', PAYMENT_SECRET, QUEUE_SECRET, OUTSIDE_URL: 'http://127.0.0.1:1', OUTSIDE_SECRET: 'only-for-the-tests-as-well',
       },
     });
     assert.equal(status, 1, file);

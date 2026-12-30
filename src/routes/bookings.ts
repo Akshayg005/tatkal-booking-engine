@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, preHandlerAsyncHookHandler } from 'fastify';
 import { book, cancelBooking, findBooking, type BookingRefusal, type NewBooking } from '../bookings.ts';
 import { refuseWhenBusy, type Pools } from '../db.ts';
 import { NO_FIELDS } from '../route-rules.ts';
@@ -33,7 +33,16 @@ const newBooking = {
 const headers = {
   type: 'object',
   required: ['idempotency-key'],
-  properties: { 'idempotency-key': { ...uuid, pattern: '^.{14}[47]' } },
+  properties: {
+    'idempotency-key': { ...uuid, pattern: '^.{14}[47]' },
+    'queue-ticket': { type: 'string', maxLength: 200 }, // A wrong one counts as none, so it is no error (0022).
+  },
+};
+const queued = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['status', 'ahead', 'askAgainInSeconds', 'ticket'],
+  properties: { status: text, ahead: { type: 'integer' }, askAgainInSeconds: { type: 'integer' }, ticket: text },
 };
 const booking = {
   type: 'object',
@@ -59,9 +68,15 @@ const REFUSALS: Record<BookingRefusal, { status: number; message: string }> = {
   key_reused: { status: 422, message: 'This key was used for a different booking. Use a new key for every booking.' },
 };
 
-export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers }: Pools, holdSeconds?: number): void {
+interface BookingOptions {
+  holdSeconds?: number | undefined;
+  takeTurn: preHandlerAsyncHookHandler | false; // Whoever has to wait in the waiting room gets no further than this.
+}
+
+export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers }: Pools, { holdSeconds, takeTurn }: BookingOptions): void {
   app.post<{ Body: NewBooking; Headers: { 'idempotency-key': string } }>('/bookings', {
-    schema: { querystring: NO_FIELDS, headers, body: newBooking, response: { 201: booking } }, preHandler: refuseWhenBusy(sales),
+    schema: { querystring: NO_FIELDS, headers, body: newBooking, response: { 201: booking, 202: queued } },
+    preHandler: [...(takeTurn ? [takeTurn] : []), refuseWhenBusy(sales)],
   }, async (request, reply) => {
     const result = await book(sales, request.body, request.headers['idempotency-key'], { holdSeconds, line: joining });
     if (typeof result !== 'string') return reply.code(201).send(result);

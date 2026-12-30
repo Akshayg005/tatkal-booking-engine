@@ -19,7 +19,7 @@ async function setUp(t: TestContext, berths = 1) {
   const pool = createPool(DATABASE_URL);
   const lines: string[] = [];
   const stream = { write: (line: string) => { lines.push(line); } };
-  const app = buildApp({ pools: allFrom(pool), logger: { level: 'info', stream }, paymentSecret: PAYMENT_SECRET });
+  const app = buildApp({ queue: false, pools: allFrom(pool), logger: { level: 'info', stream }, paymentSecret: PAYMENT_SECRET });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B', 'C'], berths });
   const hold = async (holdSeconds = 300): Promise<Booking> => {

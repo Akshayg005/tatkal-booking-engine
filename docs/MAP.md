@@ -12,11 +12,11 @@ once, and a benchmark compares five ways to handle the race.
 payments that confirm them, a worker that ends overdue holds, pays refunds back and tells passengers, simulated programs outside, and a waitlist.
 
 **Gate 4, being built,** is about 100,000 people in one minute. Built so far: sales, joining a waitlist, other requests of buyers, payments and `/health` have database connections of their own, and
-whoever gets none in time hears a clear "busy" ([0024](decisions/0024-one-process-and-separate-pools.md)). Planned, with links to the code as it is built:
+whoever gets none in time hears a clear "busy" ([0024](decisions/0024-one-process-and-separate-pools.md)). In front of holds there is a waiting room: everybody gets a number, and the server
+lets in a fixed number of people per second ([0022](decisions/0022-waiting-room.md)). Planned, with links to the code as it is built:
 
-- **A waiting room in front of holds:** everybody gets a number, and the server lets in as many per second as the database can handle ([0022](decisions/0022-waiting-room.md)).
 - **A small memory** for the timetable and for "sold out", never for a free berth ([0023](decisions/0023-what-is-cached.md)).
-- **The measurements:** first without the waiting room, then with it.
+- **The measurements** with the waiting room, and from them the number of people let in per second. Those without it are done, and will be repeated at the end.
 
 The load tool ([0021](decisions/0021-own-load-tool.md)) is built: [rush.ts](../bench/rush.ts) starts the service and the crowd in containers of their own, [people.ts](../bench/people.ts) plays the
 people, [summary.ts](../bench/summary.ts) turns what they saw into numbers, [profile.ts](../bench/profile.ts) reads what the server's thread was doing, and [check.ts](../bench/check.ts) compares it with the database. [people.test.ts](../tests/people.test.ts) tries it against servers whose delays we know, and [rush-check.test.ts](../tests/rush-check.test.ts) plants violations.
@@ -44,6 +44,7 @@ flowchart LR
 | Error answers | [errors.ts](../src/errors.ts) |
 | What the log may contain | [logging.ts](../src/logging.ts) |
 | Booking rules and their SQL | [bookings.ts](../src/bookings.ts); the addresses are in [routes/bookings.ts](../src/routes/bookings.ts) |
+| Waiting room | [waiting-room.ts](../src/waiting-room.ts) counts, and lets people in; [0015-waiting-room.sql](../migrations/0015-waiting-room.sql) keeps the numbers over a restart |
 | Payments | [payments.ts](../src/payments.ts) uses or refunds each one; [payment-signature.ts](../src/payment-signature.ts) checks who sent it, and signs what the worker sends; the address is in [routes/payments.ts](../src/routes/payments.ts) |
 | Tables, and the rule that no berth is sold twice | [0001-trains-and-bookings.sql](../migrations/0001-trains-and-bookings.sql) |
 | A cancelled booking stays cancelled (replaced in 0004, and today by the steps in 0005) | [0002-cancelled-stays-cancelled.sql](../migrations/0002-cancelled-stays-cancelled.sql) |
@@ -112,7 +113,7 @@ sequenceDiagram
   participant S as Server
   participant D as PostgreSQL
   C->>S: POST /bookings (Idempotency-Key; train, date, class, from, to, name)
-  Note over S: the key is missing or a field is wrong: 400 bad_request
+  Note over S: the key is missing or a field is wrong: 400 bad_request<br/>not their turn yet: 202 queued (see the next flow)
   S->>D: find the run and the two stops
   D-->>S: run and stop numbers
   Note over S: no such run: 404 no_such_train<br/>wrong stations or direction: 400 no_such_journey
@@ -137,6 +138,34 @@ sequenceDiagram
 
 After the deadline, a hold stays `held` until the worker has ended it, because a payment that came in time may still be on its way to the disk. Only then
 is it `expired`, and its berth free. Cancelling frees the berth at once. Cancelling again, or too late, changes nothing.
+
+### Wait for your turn in the rush
+
+Code: [waiting-room.ts](../src/waiting-room.ts), in front of the flow above. Tests: [waiting-room.test.ts](../tests/waiting-room.test.ts) with a clock of its own, and
+[queue.test.ts](../tests/queue.test.ts) through the server.
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant S as Server
+  participant D as PostgreSQL
+  Note over S,D: once a second: save how far the door is, and<br/>which numbers may be given out until the next save
+  C->>S: POST /bookings (Idempotency-Key)
+  alt nobody is waiting, and the door is open
+    Note over S: go on at once: look for a berth
+  else
+    S-->>C: 202 queued (how many are ahead, when to ask again, a signed ticket with the number)
+    loop until it is their turn
+      C->>S: the same request, with the ticket in the header queue-ticket
+      S-->>C: 202 queued, with the same ticket
+    end
+    Note over S: the door has reached the number: look for a berth
+  end
+  Note over S: the saved numbers are not read yet: 503 busy
+```
+
+The door stops while too many of those let in still wait for a database connection, and while the numbers cannot be saved. A turn stays open for a minute. A ticket that is wrong, too old or
+for another key counts as none, and leads to a new number.
 
 ### Wait in line for a berth
 

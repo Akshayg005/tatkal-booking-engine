@@ -42,7 +42,7 @@ const PROGRAMS = number(options.programs, 3); // That play the crowd. One proces
 const PATIENCE = number(options.patience, options.short ? 15 : 30) * 1_000;
 const NAME = `tatkal-rush-${process.pid}`;
 const PASSWORDS = { booking_app: 'only-for-rush-app', booking_worker: 'only-for-rush-worker' };
-const [PAYMENT_SECRET, OUTSIDE_SECRET] = [randomUUID(), randomUUID()];
+const [PAYMENT_SECRET, OUTSIDE_SECRET, QUEUE_SECRET] = [randomUUID(), randomUUID(), randomUUID()];
 const [TRAIN, DATE, BERTHS] = ['10000', '2030-01-01', 576];
 const root = path.join(import.meta.dirname, '..');
 
@@ -102,7 +102,7 @@ async function startService(): Promise<void> {
     docker('run', '--detach', '--name', `${NAME}-${name}`, '--network', NAME, '--network-alias', name, ...limits, ...FEW_FREEDOMS, ...LOGS, ...env(settings), 'tatkal-rush', ...command);
   await program('outside', LIMITS.small, { HOST: '0.0.0.0', SERVER_URL: 'http://app:3000', PAYMENT_SECRET, OUTSIDE_SECRET, ALLOWED_HOSTS: 'outside' }, 'node', 'simulated/start.ts');
   const profile = options.profile === undefined ? [] : ['--volume', `${path.resolve(options.profile)}:/profile`];
-  await program('app', [...LIMITS.app, ...profile], { DATABASE_URL: `postgres://booking_app:${PASSWORDS.booking_app}@db:5432/booking`, HOST: '0.0.0.0', PAYMENT_SECRET, ALLOWED_HOSTS: 'app,127.0.0.1' },
+  await program('app', [...LIMITS.app, ...profile], { DATABASE_URL: `postgres://booking_app:${PASSWORDS.booking_app}@db:5432/booking`, HOST: '0.0.0.0', PAYMENT_SECRET, QUEUE_SECRET, ALLOWED_HOSTS: 'app,127.0.0.1' },
     ...(options.profile === undefined ? [] : ['node', '--cpu-prof', '--cpu-prof-dir=/profile', 'src/server.ts']));
   await program('worker', LIMITS.small, { DATABASE_URL: `postgres://booking_worker:${PASSWORDS.booking_worker}@db:5432/booking`, OUTSIDE_URL: 'http://outside:4000', OUTSIDE_SECRET }, 'node', 'src/worker.ts');
   await until('the server', () => docker('exec', `${NAME}-app`, 'node', '-e', "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"));

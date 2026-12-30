@@ -36,7 +36,12 @@
   none is free, and a sale that is stuck no longer holds up other buyers.
   The load tool `npm run rush` plays the crowd, and its own tests check it against servers with known delays.
   Measured without a waiting room: the search for a free berth filled the database. It now makes one list of the taken berths,
-  and so does the rule for joining the waitlist (0024). Next: the runs with that rule, and the waiting room.
+  and so does the rule for joining the waitlist (0024).
+  The second change was measured with 30 of 100 people asking for the waitlist. The database had about half as much to do at 100 and 200 people a second. At 400 a second, twice as many people got a place in line,
+  and fewer were left without a final answer. No answer time that a buyer sees counts as a gain, because the runs before the change differ too much from each other, or the change is too small. The time to get a
+  place in line at 400 a second was expected to fall below half a second, and did not. The numbers will be measured again for BENCHMARKS.md.
+  The waiting room (0022) is built, but not measured yet. It lets in 100 people a second, which is only a starting point. Next: its audit and its attack, support for it in the load tool, the
+  measurements with it, and the memory for "sold out" (0023).
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates
@@ -52,6 +57,7 @@
   again, each refund goes out when its next try is due, at most 5 minutes later. If that is too slow, pause the lanes together. One healthy refund behind 40 that
   hang waited 51 seconds (one run).
 - **A clock that is set back:** the order of events comes from the database's clock (0018), so a later event of a booking can then carry the lower id. Keep that clock in step gradually, never by jumps.
+- **Gate 5, one line for two servers:** each server counts for itself, so two of them give out the same numbers in the waiting room. That breaks the order, but no promise (0022).
 - **Waitlist after departure:** nothing checks when a train leaves, so whoever is still in line then stays `waiting`.
 - **Gate 4, the lock of the waitlist:** freeing berths of the same class on the same train takes turns (0020). Measure it when many holds end together. If a buyer's unfinished sale is in the way, cancelling waits for it, and gives up after 2 seconds without having changed anything.
 - **Gate 4, floods of one kind (SEC-042):** whoever keeps 50 requests waiting for one kind of work still shuts out others who want the same: 60 connections that read unknown ids, or that

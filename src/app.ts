@@ -9,16 +9,18 @@ import { declareErrorAnswer, hideUndeclaredHeaders, refuseUncheckedAnswers, requ
 import { addBookingRoutes } from './routes/bookings.ts';
 import { addHealthRoute } from './routes/health.ts';
 import { addPaymentRoutes } from './routes/payments.ts';
+import { openWaitingRoom, type QueueOptions } from './waiting-room.ts';
 
 interface AppOptions {
   pools: Pools; // Must be unused so far. The app closes them when the app closes.
   logger: false | Pick<FastifyLoggerOptions, 'level' | 'stream'>;
   holdSeconds?: number;
   paymentSecret: string; // Shared with the payment provider.
+  queue: QueueOptions | false; // The waiting room in front of new bookings (0022). Only tests of something else do without it.
   allowedHosts?: string[]; // The names under which the server answers. Normally only those of this machine.
 }
 
-export function buildApp({ pools, logger, holdSeconds, paymentSecret, allowedHosts = readAllowedHosts({}) }: AppOptions): FastifyInstance {
+export function buildApp({ pools, logger, holdSeconds, paymentSecret, queue, allowedHosts = readAllowedHosts({}) }: AppOptions): FastifyInstance {
   const app = fastify({
     logger: logger && { ...logger, serializers: logSerializers },
     // Our longest valid request needs about half of this. An unfinished body stays in memory, so many slow senders could fill it.
@@ -48,7 +50,7 @@ export function buildApp({ pools, logger, holdSeconds, paymentSecret, allowedHos
   for (const pool of all) surviveLostConnections(pool, (reason) => app.log.error({ reason }, 'lost a database connection'));
   closeCleanly(app, () => Promise.all([...all].map((pool) => pool.end())));
   addHealthRoute(app, pools.health);
-  addBookingRoutes(app, pools, holdSeconds);
+  addBookingRoutes(app, pools, { holdSeconds, takeTurn: queue && openWaitingRoom(app, pools, queue) });
   addPaymentRoutes(app, pools.payments, paymentSecret);
   return app;
 }

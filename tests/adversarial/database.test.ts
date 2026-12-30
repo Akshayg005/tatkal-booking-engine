@@ -56,7 +56,7 @@ test('a database that goes silent is given up on in time, and health recovers', 
 test('using up every connection answers 503 in time, and health recovers', async (t) => {
   const wire = await openWire(t);
   const pool = createPool(wire.url);
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false });
+  const app = buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false });
   t.after(() => app.close());
   const health = async () => (await app.inject({ method: 'GET', url: '/health' })).statusCode;
 

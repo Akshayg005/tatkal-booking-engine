@@ -23,7 +23,7 @@ const SECONDS = Number(options.seconds);
 if (!(SECONDS >= 20 && SECONDS <= 3600)) throw new Error('--seconds must be from 20 to 3600');
 const DATABASE = `tatkal-chaos-${process.pid}`; // The name of the container.
 const PASSWORDS = { booking_app: 'only-for-chaos-app', booking_worker: 'only-for-chaos-worker' };
-const [PAYMENT_SECRET, OUTSIDE_SECRET] = [randomUUID(), randomUUID()];
+const [PAYMENT_SECRET, OUTSIDE_SECRET, QUEUE_SECRET] = [randomUUID(), randomUUID(), randomUUID()];
 const STATIONS = ['A', 'B', 'C', 'D', 'E'];
 const [TRAIN, DATE] = ['10000', '2030-01-01'];
 const BERTHS = 6; // Few, so that people have to wait in line.
@@ -31,7 +31,7 @@ const BUYERS = 16; // At once.
 const HOLD_SECONDS = 3;
 
 const counts = {
-  'bookings': 0, 'had to wait in line': 0, 'paid at once': 0, 'paid close to the deadline': 0, 'paid twice': 0, 'never paid': 0, 'cancelled': 0, 'gave up waiting': 0,
+  'bookings': 0, 'had to wait in line': 0, 'had to wait for their turn': 0, 'paid at once': 0, 'paid close to the deadline': 0, 'paid twice': 0, 'never paid': 0, 'cancelled': 0, 'gave up waiting': 0,
   'servers killed': 0, 'workers killed': 0, 'PostgreSQL killed': 0,
   'cut off or refused: bookings': 0, 'cut off or refused: cancellations': 0, 'cut off or refused: payment messages': 0,
   'looks at the rules during the run': 0, 'kills with a hold to end': 0, 'kills with a hold to end and people in line': 0,
@@ -147,15 +147,21 @@ class ClearRefusal extends Error {}
 
 /** Repeats a request until the answer is a clear one, as a good client does. */
 async function ask(method: 'GET' | 'POST', address: string, failed?: keyof typeof counts, wish?: { key: string; body: object }): Promise<Booking> {
+  let ticket: string | undefined; // For the waiting room. The two servers share no line, so their tickets have no common order (0022).
   for (const giveUp = Date.now() + 60_000; ; await sleep(between(50, 300))) {
     if (Date.now() > giveUp) throw new Error(`no clear answer from ${address} within a minute`);
     try {
       const response = await fetch(address, {
         method, signal: AbortSignal.timeout(6_000),
-        headers: { connection: 'close', ...(wish && { 'content-type': 'application/json', 'idempotency-key': wish.key }) },
+        headers: { connection: 'close', ...(wish && { 'content-type': 'application/json', 'idempotency-key': wish.key }), ...(ticket !== undefined && { 'queue-ticket': ticket }) },
         ...(wish && { body: JSON.stringify(wish.body) }),
       });
-      const answer = await response.json() as Booking & { error?: string };
+      const answer = await response.json() as Booking & { error?: string; ticket?: string };
+      if (response.status === 202) {
+        if (ticket === undefined) counts['had to wait for their turn'] += 1;
+        ({ ticket } = answer);
+        continue;
+      }
       if (response.ok) return answer;
       if (response.status < 500 && answer.error !== 'just_sold') throw new ClearRefusal(`${method} ${address}: ${response.status} ${answer.error}`);
     } catch (error) {
@@ -285,6 +291,7 @@ try {
   victims.push(
     ...ports.map((port) => program('servers', 'server.ts', {
       DATABASE_URL: url('booking_app', PASSWORDS.booking_app), PORT: String(port), HOLD_SECONDS: String(HOLD_SECONDS), PAYMENT_SECRET, LOG_LEVEL: 'silent',
+      QUEUE_SECRET, QUEUE_PER_SECOND: '20', // So slow that some have to wait.
     })),
     ...[1, 2].map(() => program('workers', 'worker.ts', { DATABASE_URL: url('booking_worker', PASSWORDS.booking_worker), OUTSIDE_URL: provider, OUTSIDE_SECRET })),
   );

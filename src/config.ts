@@ -2,6 +2,7 @@ import { readAllowedHosts } from './allowed-hosts.ts';
 import { HOLD_SECONDS } from './bookings.ts';
 import type { Outside } from './jobs.ts';
 import type { Passwords } from './migrate.ts';
+import type { QueueOptions } from './waiting-room.ts';
 
 export interface Config {
   databaseUrl: string;
@@ -10,6 +11,7 @@ export interface Config {
   logLevel: string;
   holdSeconds: number;
   paymentSecret: string;
+  queue: QueueOptions;
   allowedHosts: string[];
 }
 
@@ -21,6 +23,8 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
   const paymentSecret = env.PAYMENT_SECRET ?? '';
   // Whoever guesses it can confirm bookings without paying. The message leaves the value out.
   if (paymentSecret.length < 16) throw new Error('PAYMENT_SECRET must have at least 16 characters.');
+  const queueSecret = env.QUEUE_SECRET ?? ''; // Whoever guesses it can jump the queue.
+  if (queueSecret.length < 16 || queueSecret === paymentSecret) throw new Error('QUEUE_SECRET must have at least 16 characters, and must not be the PAYMENT_SECRET.');
   return {
     databaseUrl,
     host: env.HOST ?? '127.0.0.1',
@@ -28,6 +32,7 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
     logLevel: env.LOG_LEVEL ?? 'info',
     holdSeconds: readNumber(env, 'HOLD_SECONDS', HOLD_SECONDS, 3600),
     paymentSecret,
+    queue: { secret: queueSecret, perSecond: readNumber(env, 'QUEUE_PER_SECOND', 100, 100_000) }, // A starting point. The saturation curve decides (0022).
     allowedHosts: readAllowedHosts(env),
   };
 }

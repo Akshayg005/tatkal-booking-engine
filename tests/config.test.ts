@@ -4,10 +4,13 @@ import { readConfig, readSetupConfig, readWorkerConfig } from '../src/config.ts'
 
 const DATABASE_URL = 'postgres://user:secret-password@db/booking';
 const PAYMENT_SECRET = 'at-least-16-characters';
+const QUEUE_SECRET = 'another-16-characters';
+const GOOD = { DATABASE_URL, PAYMENT_SECRET, QUEUE_SECRET };
 
 test('config has safe defaults', () => {
-  assert.deepEqual(readConfig({ DATABASE_URL, PAYMENT_SECRET }), {
+  assert.deepEqual(readConfig(GOOD), {
     databaseUrl: DATABASE_URL, host: '127.0.0.1', port: 3000, logLevel: 'info', holdSeconds: 300, paymentSecret: PAYMENT_SECRET,
+    queue: { secret: QUEUE_SECRET, perSecond: 100 },
     allowedHosts: ['127.0.0.1', 'localhost', '[::1]'],
   });
 });
@@ -18,28 +21,42 @@ test('config refuses to start without a database address', () => {
 
 test('config refuses a payment secret that is missing or short, and does not show it', () => {
   for (const short of [undefined, '', 'fifteen-letters']) {
-    assert.throws(() => readConfig({ DATABASE_URL, PAYMENT_SECRET: short }),
+    assert.throws(() => readConfig({ ...GOOD, PAYMENT_SECRET: short }),
       (error: Error) => error.message.includes('PAYMENT_SECRET') && !error.message.includes('fifteen-letters'));
+  }
+});
+
+test('config refuses a secret for tickets that is missing, short or the one for payments, and does not show it', () => {
+  for (const wrong of [undefined, '', 'fifteen-letters', PAYMENT_SECRET]) {
+    assert.throws(() => readConfig({ ...GOOD, QUEUE_SECRET: wrong }),
+      (error: Error) => error.message.includes('QUEUE_SECRET') && !error.message.includes('fifteen-letters') && !error.message.includes(PAYMENT_SECRET));
+  }
+});
+
+test('config refuses a speed for the waiting room that is not a whole number of people', () => {
+  assert.equal(readConfig({ ...GOOD, QUEUE_PER_SECOND: '250' }).queue.perSecond, 250);
+  for (const QUEUE_PER_SECOND of ['', '0', '-1', '1.5', '100001', 'all']) {
+    assert.throws(() => readConfig({ ...GOOD, QUEUE_PER_SECOND }), /QUEUE_PER_SECOND/, QUEUE_PER_SECOND);
   }
 });
 
 test('config refuses a port that is not a whole number from 1 to 65535', () => {
   for (const PORT of ['', 'abc', '0', '65536', '30.5', '3000x']) {
-    assert.throws(() => readConfig({ DATABASE_URL, PAYMENT_SECRET, PORT }), /PORT/, `PORT "${PORT}"`);
+    assert.throws(() => readConfig({ ...GOOD, PORT }), /PORT/, `PORT "${PORT}"`);
   }
 });
 
 test('config takes the names of the server, without ports', () => {
-  assert.deepEqual(readConfig({ DATABASE_URL, PAYMENT_SECRET, ALLOWED_HOSTS: 'app, booking.example' }).allowedHosts, ['app', 'booking.example']);
+  assert.deepEqual(readConfig({ ...GOOD, ALLOWED_HOSTS: 'app, booking.example' }).allowedHosts, ['app', 'booking.example']);
   for (const ALLOWED_HOSTS of ['', 'app,', 'app:3000', 'http://app', '*', 'App']) {
-    assert.throws(() => readConfig({ DATABASE_URL, PAYMENT_SECRET, ALLOWED_HOSTS }), /ALLOWED_HOSTS/, ALLOWED_HOSTS);
+    assert.throws(() => readConfig({ ...GOOD, ALLOWED_HOSTS }), /ALLOWED_HOSTS/, ALLOWED_HOSTS);
   }
 });
 
 test('config refuses a time to pay that is not from a second to an hour', () => {
-  assert.equal(readConfig({ DATABASE_URL, PAYMENT_SECRET, HOLD_SECONDS: '60' }).holdSeconds, 60);
+  assert.equal(readConfig({ ...GOOD, HOLD_SECONDS: '60' }).holdSeconds, 60);
   for (const HOLD_SECONDS of ['', '0', '-5', '1.5', '3601', '5 minutes']) {
-    assert.throws(() => readConfig({ DATABASE_URL, PAYMENT_SECRET, HOLD_SECONDS }), /HOLD_SECONDS/, `HOLD_SECONDS "${HOLD_SECONDS}"`);
+    assert.throws(() => readConfig({ ...GOOD, HOLD_SECONDS }), /HOLD_SECONDS/, `HOLD_SECONDS "${HOLD_SECONDS}"`);
   }
 });
 

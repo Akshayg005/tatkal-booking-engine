@@ -24,10 +24,11 @@ A waiting room, with load shedding behind it for whatever still goes wrong. A ra
 What happens to `POST /bookings`, in this order:
 
 1. **Sold out a moment ago?** Then the answer is `sold_out` at once, without a number (0023).
-2. **Your turn?** Every request gets the next number. A door number rises at a fixed rate, but stays only just ahead of the last number given out. So
-   when nobody waits, everybody walks straight in. `202` with the status `queued` tells the others how many are ahead, when to ask again, and gives them a ticket.
+2. **Your turn?** Every request gets the next number. A door number rises at a fixed rate, but never beyond the last number given out. When nobody waits, everybody walks straight
+   in, up to a tenth of a second's worth of people at once. `202` with the status `queued` tells the others how many are ahead, when to ask again, and gives them a ticket.
 3. **Asking again** is the same request, with the same key and the ticket in the header `queue-ticket`. If the door number has reached it, the request goes on.
 4. **Too many of those let in are still busy?** Then the answer is `503` with `busy` and `retry-after`, and the ticket stays good. The door stops while this lasts.
+   Somebody new hears `queued` meanwhile, not `busy`, because `busy` without a ticket would cost them their place.
 
 - **Fairness:** first come, first served, by the moment the request reached the server. Asking more often does not help. A turn stays open for a minute after it has
   come, so that nobody can collect numbers now and use them all later. Then a new number is needed.
@@ -38,13 +39,35 @@ What happens to `POST /bookings`, in this order:
   a new number and hears `queued`. When its turn comes, it gets the booking it already has, never a second one (I3). Meanwhile the hold runs on, and may be over by
   then. The buyer then hears `expired`.
 - **The ticket is signed,** with a secret that has its own setting and its own purpose in the signature, like those for payments and jobs (0017). It holds the number and the time it was given
-  out, and the signature covers the key as well. So it can be neither made up nor shared, and it says nothing about the booking. The server remembers no people, only two numbers. 100,000 people
-  waiting cost it nothing.
-- **After a restart** the numbers go on where they were. Once a second, the server saves the door number, and a last number that is higher than any it may give out within the
-  next second. So tickets stay good and keep their order, and at most a second of progress is lost.
+  out, and the signature covers the key as well. So it can be neither made up nor shared, and it says nothing about the booking. The server remembers no people, only a few numbers. 100,000 people
+  waiting cost it nothing. A ticket that is wrong or too old counts as none: a new number at the end of the line, not an error.
+- **After a restart** the numbers go on where they were. Once a second, the server saves the door number, the last number given out, and a higher one that it will not pass until the
+  next save. So tickets stay good and keep their order, and at most a second of progress is lost.
 - **If the database is away for a moment,** the door stops, and people keep waiting instead of failing.
 - **Only holds go through the room.** Payments, cancelling, reading and `/health` do not, and have database connections of their own (0024).
-- The rate comes from the saturation curve: clearly below the point where answers get slow.
+- The rate comes from the saturation curve: clearly below the point where answers get slow. Whoever wants the waitlist goes through the room as well, and joining a line costs the database more than
+  being told "sold out". So the rate comes from a curve with people who wait. Until that is measured, it is 100 people a second, a starting point (`QUEUE_PER_SECOND`).
+
+### Details that the tests hold on to
+
+- **When a turn is over.** The server keeps its door number of each of the last 60 seconds. A turn is over if the door had passed the number 60 seconds ago. Only seconds in which the door was
+  open count, because a door that stops for longer than a minute would otherwise cost everybody the turn they could not use.
+- **No ticket lasts longer than an hour,** whatever the door does. Otherwise a door that keeps stopping would keep a turn open for ever. 100,000 people at 100 a second need 17 minutes, so an hour leaves
+  plenty. A line of more than 360,000 people would need a higher rate, or a longer limit.
+- **No number before the saved ones are read.** A server that starts while the database is away would begin at 0 again, and give the numbers of old tickets to new people. So until then everybody hears
+  `busy`, and tickets stay good.
+- **No number that is not saved as taken.** The server saves a reserve first: what the door lets in within a second, or twice what the last moments used, whichever is more. When half of it is
+  used, it saves the next one. If many people come in the same millisecond, the last of them wait for that save, which takes a few milliseconds, instead of hearing `busy`.
+- **The unused reserve is skipped** after a start. The server cannot know which of these numbers were given out in the last second before it stopped, so somebody new gets a number behind all of them. But
+  when the door reaches the last number that is known to be given out, it jumps over the rest. Otherwise a rest of 1,000 would keep the first buyer waiting for ten seconds although nobody is there. Those who did
+  come in that last second may then all go on at once. If that is too many, the door stops, and they hear `busy` and keep their turn.
+- **The saved numbers only go up.** `booking_app` has no right to lower them or to remove them.
+- **A database connection of its own** saves the numbers, with a limit of half a second. So a save that hangs cannot make `/health` fail, and a slow `/health` cannot use up the reserve.
+- **What stops the door:** as many sales waiting for a connection as there are connections for sales. People who join a waitlist do not stop it: one slow line would then stop the sales of all trains.
+  If too many of them come, they hear `busy` and keep their ticket.
+
+**A limit of one server.** Two servers at once, as after a crash with an overlapping start, or as planned for Gate 5, would each count for themselves and give out the same numbers. That breaks the order
+of the line, but none of the promises I1 to I6: the room only decides when somebody may ask. Gate 5 has to solve it.
 
 **The price:** a client has to understand `queued` and ask again. And one person can still take many numbers with many keys, until there is sign-in.
 

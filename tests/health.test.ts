@@ -18,7 +18,7 @@ test('health answers 503 when the database is off, without leaking connection de
 
 test('losing an idle database connection does not crash the server, and health recovers', async (t) => {
   const pool = createPool(DATABASE_URL);
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false });
+  const app = buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false });
   t.after(() => app.close());
   const { rows } = await pool.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
 

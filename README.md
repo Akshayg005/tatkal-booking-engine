@@ -82,6 +82,28 @@ curl -X POST http://127.0.0.1:3000/bookings/<id>/cancel
 
 If too much is going on at the same moment, the answer is `503 busy`. Send the same request again after a second, with the same key.
 
+## When many people come at once
+
+The server lets in 100 booking requests a second. If more people come, they wait in a waiting room. The answer is then `202`, and nothing is booked yet:
+
+```json
+{"status":"queued","ahead":412,"askAgainInSeconds":5,"ticket":"<ticket>"}
+```
+
+Wait for `askAgainInSeconds`, then send the same request again, with the same `idempotency-key` and with the ticket in the header `queue-ticket`:
+
+```sh
+curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
+  -H "idempotency-key: 0b4f9c1e-6a53-4f0e-9d1c-2f1f5f0c7a01" -H "queue-ticket: <ticket>" \
+  -d '{"train":"99001","date":"2030-01-01","class":"SL","from":"NDLS","to":"PRYJ","passengerName":"Asha"}'
+```
+
+Do so until the answer is no longer `queued`. Asking more often does not help, because the people who came first go first. When it is your turn, you have a minute to
+ask. The ticket works only with its own key. Keep sending it when you repeat a request, also after `busy` or no answer. Without it, or when its time is over, you
+get a new place at the end of the line, but never a second booking. Reading, paying and cancelling need no ticket.
+
+This line is only for asking. The waitlist below is the one for a berth.
+
 ## When the train is sold out
 
 The answer is then `409 sold_out`. To wait for a berth, add `"waitlist": true` to the request. If a berth is free after all, you get it at once. If not, the

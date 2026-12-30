@@ -8,13 +8,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Pool } from 'pg';
 import { buildApp } from '../src/app.ts';
 import { book, type Booking } from '../src/bookings.ts';
-import { createPools, type Pools } from '../src/db.ts';
+import { createPools } from '../src/db.ts';
 import { DATABASE_URL, DEAD_DATABASE_URL, PAYMENT_SECRET, appForTest, sendPayment } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 async function setUp(t: TestContext, berths = 5) {
   const pools = createPools(DATABASE_URL);
-  const app = buildApp({ pools, logger: false, paymentSecret: PAYMENT_SECRET });
+  const app = buildApp({ queue: false, pools, logger: false, paymentSecret: PAYMENT_SECRET });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B'], berths });
   const full = await addTrain({ stations: ['A', 'B'], berths: 0 });
@@ -42,12 +42,12 @@ async function whileFull(pool: Pool, use: () => Promise<void>): Promise<void> {
   }
 }
 
-for (const full of ['sales', 'joining', 'buyers', 'payments', 'health'] as const) {
+for (const full of ['sales', 'joining', 'buyers', 'payments', 'health', 'queue'] as const) {
   test(`when the connections for ${full} are all in use, everything else goes on`, async (t) => {
     const { pools, answers } = await setUp(t);
     const normal = { sales: 201, joining: 201, buyers: 404, payments: 200, health: 200 };
     await whileFull(pools[full], async () => {
-      for (const kind of Object.keys(normal) as (keyof Pools)[]) {
+      for (const kind of Object.keys(normal) as (keyof typeof normal)[]) {
         const refused = kind === full || (full === 'sales' && kind === 'joining'); // Only who found no berth joins the line.
         assert.equal(await answers[kind](), refused ? 503 : normal[kind], kind);
       }

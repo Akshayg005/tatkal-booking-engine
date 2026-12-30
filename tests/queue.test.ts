@@ -1,0 +1,205 @@
+// The waiting room (0022) through the real server and the real database: what a buyer hears, and that nothing about bookings changes.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { LightMyRequestResponse } from 'fastify';
+import { buildApp } from '../src/app.ts';
+import type { Booking } from '../src/bookings.ts';
+import { createPools } from '../src/db.ts';
+import { DATABASE_URL, DEAD_DATABASE_URL, PAYMENT_SECRET, QUEUE_SECRET, sendPayment } from './helpers.ts';
+import { DATE, addTrain, asOwner } from './trains.ts';
+
+interface Queued { status: string; ahead: number; askAgainInSeconds: number; ticket: string }
+const isQueued = ({ statusCode }: LightMyRequestResponse) => statusCode === 202;
+const savedNumbers = () => asOwner(async (owner) => {
+  const { rows: [row] } = await owner.query<{ door: string; given: string }>('SELECT door, given FROM waiting_room');
+  return { door: Number(row?.door), given: Number(row?.given) };
+});
+
+async function setUp(t: TestContext, { perSecond = 5, berths = 50 } = {}) {
+  await asOwner((owner) => owner.query('UPDATE waiting_room SET door = reserved, given = reserved')); // The crowd of the test before has gone home.
+  const log: string[] = [];
+  const pools = createPools(DATABASE_URL);
+  const app = buildApp({ pools, paymentSecret: PAYMENT_SECRET, queue: { perSecond, secret: QUEUE_SECRET }, logger: { level: 'info', stream: { write: (line: string) => { log.push(line); } } } });
+  t.after(() => app.close());
+  const train = await addTrain({ stations: ['A', 'B'], berths });
+  const buy = (key: string = randomUUID(), ticket?: string, change: object = {}) => app.inject({
+    method: 'POST', url: '/bookings', headers: { 'idempotency-key': key, ...(ticket !== undefined && { 'queue-ticket': ticket }) },
+    payload: { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha', ...change },
+  });
+  /** Asks again with the latest ticket until something else than "queued" comes. */
+  const wait = async (key: string = randomUUID(), ticket?: string, change?: object): Promise<LightMyRequestResponse> => {
+    for (;;) {
+      const answer = await buy(key, ticket, change);
+      if (!isQueued(answer)) return answer;
+      ({ ticket } = answer.json<Queued>());
+      await sleep(50);
+    }
+  };
+  const crowd = (people: number, change?: object) => Promise.all(Array.from({ length: people }, () => buy(undefined, undefined, change)));
+  assert.equal((await wait()).statusCode, 201);
+  return { app, pools, train, buy, wait, crowd, log };
+}
+
+test('in a crowd, people hear how many are ahead, get a ticket, and get their berth when their turn comes', { timeout: 20_000 }, async (t) => {
+  const { buy, wait } = await setUp(t);
+  const keys = Array.from({ length: 15 }, () => randomUUID());
+  const first = await Promise.all(keys.map((key) => buy(key)));
+  assert.ok(first.filter(isQueued).length >= 14, 'nearly all of them must have to wait');
+  for (const answer of first.filter(isQueued)) {
+    const body = answer.json<Queued>();
+    assert.deepEqual([Object.keys(body).sort(), body.status], [['ahead', 'askAgainInSeconds', 'status', 'ticket'], 'queued']);
+    assert.equal(answer.headers['retry-after'], String(body.askAgainInSeconds));
+  }
+  const last = await Promise.all(keys.map((key, i) => wait(key, first[i] && isQueued(first[i]) ? first[i].json<Queued>().ticket : undefined)));
+  assert.deepEqual(new Set(last.map(({ statusCode }) => statusCode)), new Set([201]));
+  assert.equal(new Set(last.map((answer) => answer.json<Booking>().id)).size, keys.length);
+});
+
+test('I3: a repeat after a lost answer gets the same booking, with the ticket at once, and without it after a new wait', { timeout: 20_000 }, async (t) => {
+  const { buy, wait, crowd } = await setUp(t);
+  await crowd(5);
+  const key = randomUUID();
+  const { ticket } = (await buy(key)).json<Queued>();
+  const mine = (await wait(key, ticket)).json<Booking>();
+  await crowd(5);
+  const again = await buy(key.toUpperCase(), ticket); // The same key for the database, so also for the ticket.
+  assert.deepEqual([again.statusCode, again.json<Booking>().id], [201, mine.id]);
+  const lost = await buy(key); // The phone was restarted, and has only the key.
+  assert.equal(lost.statusCode, 202);
+  assert.equal((await wait(key, lost.json<Queued>().ticket)).json<Booking>().id, mine.id);
+});
+
+test('the ticket of somebody else is worth nothing', async (t) => {
+  const { buy, crowd } = await setUp(t, { perSecond: 1 });
+  const first = (await crowd(10)).find(isQueued)?.json<Queued>();
+  assert.ok(first && first.ahead <= 1);
+  const answer = await buy(randomUUID(), first.ticket);
+  assert.ok(isQueued(answer) && answer.json<Queued>().ahead >= 7, answer.body);
+});
+
+test('whoever wants to wait for a berth goes through the room as well', { timeout: 20_000 }, async (t) => {
+  const { wait, crowd } = await setUp(t, { berths: 1 });
+  assert.ok((await crowd(4, { waitlist: true })).some(isQueued));
+  const answer = await wait(undefined, undefined, { waitlist: true });
+  assert.deepEqual([answer.statusCode, answer.json<Booking>().status], [201, 'waiting']);
+});
+
+test('paying, reading, cancelling and /health do not wait behind the crowd', { timeout: 20_000 }, async (t) => {
+  const { app, wait, crowd } = await setUp(t, { perSecond: 1 });
+  const mine = (await wait()).json<Booking>();
+  assert.ok((await crowd(20)).filter(isQueued).length >= 19);
+  assert.equal((await sendPayment(app, { paymentId: randomUUID(), bookingId: mine.id, amountPaise: mine.farePaise ?? 0 })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'GET', url: `/bookings/${mine.id}` })).json<Booking>().status, 'confirmed');
+  assert.equal((await app.inject({ method: 'POST', url: `/bookings/${mine.id}/cancel` })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'GET', url: '/health' })).statusCode, 200);
+});
+
+test('a request that is wrong is refused at once, and takes no number', async (t) => {
+  const { buy, crowd } = await setUp(t, { perSecond: 1 });
+  await crowd(3);
+  const before = (await buy()).json<Queued>().ahead;
+  for (let i = 0; i < 10; i += 1) assert.equal((await buy(undefined, undefined, { train: 'x' })).statusCode, 400);
+  assert.equal((await buy(undefined, 'x'.repeat(201))).statusCode, 400);
+  assert.ok((await buy()).json<Queued>().ahead <= before + 1);
+});
+
+test('somebody whose turn has come hears "busy" while no connection is free, the door stops, and the ticket stays good', { timeout: 20_000 }, async (t) => {
+  const { buy, wait, crowd, pools } = await setUp(t);
+  await crowd(5);
+  const key = randomUUID();
+  const { ticket } = (await buy(key)).json<Queued>();
+  await sleep(2_000); // The turn has come meanwhile.
+  const clients = await Promise.all(Array.from({ length: pools.sales.options.max }, () => pools.sales.connect()));
+  try {
+    const waiting = Array.from({ length: pools.sales.options.max }, () => pools.sales.connect().then((client) => client.release(), () => undefined));
+    const newcomer = await buy();
+    assert.ok(isQueued(newcomer), 'nobody waits, but the door has stopped, so somebody new gets a ticket and not "busy"');
+    const refused = await buy(key, ticket);
+    assert.deepEqual([refused.statusCode, refused.json<{ error: string }>().error], [503, 'busy']);
+    await Promise.all(waiting);
+  } finally { clients.forEach((client) => client.release()); }
+  assert.equal((await wait(key, ticket)).statusCode, 201);
+});
+
+test('a server without a database hears nobody out, whether they have a ticket or not, and does not wait for it to start', { timeout: 10_000 }, async (t) => {
+  const { crowd } = await setUp(t, { perSecond: 1 });
+  const ticket = (await crowd(5)).find(isQueued)?.json<Queued>().ticket;
+  const app = buildApp({ pools: createPools(DEAD_DATABASE_URL), logger: false, paymentSecret: PAYMENT_SECRET, queue: { perSecond: 1, secret: QUEUE_SECRET } });
+  t.after(() => app.close());
+  for (const headers of [{}, { 'queue-ticket': ticket }]) {
+    const answer = await app.inject({
+      method: 'POST', url: '/bookings', headers: { 'idempotency-key': randomUUID(), ...headers }, payload: { train: '12345', date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha' },
+    });
+    assert.deepEqual([answer.statusCode, answer.json<{ error: string }>().error], [503, 'busy']);
+  }
+});
+
+test('a save that hangs does not hold up /health, stops the door, and the door opens again by itself', { timeout: 20_000 }, async (t) => {
+  const { app, crowd, wait, log } = await setUp(t);
+  const told = (text: string) => log.some((line) => line.includes(text));
+  await asOwner(async (slow) => {
+    await slow.query('BEGIN');
+    await slow.query('SELECT FROM waiting_room FOR UPDATE'); // Every save now waits for this.
+    await crowd(3);
+    while (!told('its door has stopped')) {
+      const start = performance.now();
+      assert.equal((await app.inject({ method: 'GET', url: '/health' })).statusCode, 200);
+      assert.ok(performance.now() - start < 400, '/health had to wait for the save');
+      await sleep(50);
+    }
+    await slow.query('ROLLBACK');
+  });
+  assert.equal((await wait()).statusCode, 201);
+  assert.ok(told('open again'));
+});
+
+test('a slow /health does not keep the numbers from being saved', { timeout: 20_000 }, async (t) => {
+  const { crowd, pools } = await setUp(t, { perSecond: 20 });
+  const health = await pools.health.connect();
+  try {
+    const before = await savedNumbers();
+    const answers = [...await crowd(9), ...await crowd(9)];
+    await sleep(1_500);
+    assert.ok(answers.every(({ statusCode }) => statusCode !== 503), 'the reserve must not run out');
+    const after = await savedNumbers();
+    assert.ok(after.door >= before.door + 18 && after.given >= before.given + 18, JSON.stringify({ before, after }));
+  } finally { health.release(); }
+});
+
+test('tickets keep their order when the server is started anew', { timeout: 20_000 }, async (t) => {
+  const { crowd } = await setUp(t, { perSecond: 1 });
+  await crowd(20);
+  const key = randomUUID();
+  const second = await setUpAgain(t, key);
+  assert.ok(second.ahead > 15, `only ${second.ahead} are ahead of somebody who came after the start`);
+});
+/** A second server on the same database, as after a restart, and what somebody new hears there. */
+async function setUpAgain(t: TestContext, key: string): Promise<Queued> {
+  const app = buildApp({ pools: createPools(DATABASE_URL), logger: false, paymentSecret: PAYMENT_SECRET, queue: { perSecond: 1, secret: QUEUE_SECRET } });
+  t.after(() => app.close());
+  const answer = await app.inject({ method: 'POST', url: '/bookings', headers: { 'idempotency-key': key }, payload: { train: '12345', date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha' } });
+  assert.equal(answer.statusCode, 202, answer.body);
+  return answer.json<Queued>();
+}
+
+test('the server can neither lower the saved numbers, nor remove them, nor add others', async (t) => {
+  const { pools: { buyers } } = await setUp(t);
+  await assert.rejects(buyers.query('UPDATE waiting_room SET door = door - 1'), /never go down/);
+  for (const number of ['given', 'reserved']) await assert.rejects(buyers.query(`UPDATE waiting_room SET ${number} = ${number} - 1`), /never go down/);
+  for (const sql of ['DELETE FROM waiting_room', 'TRUNCATE waiting_room', 'INSERT INTO waiting_room DEFAULT VALUES', 'UPDATE waiting_room SET only_row = true']) {
+    await assert.rejects(buyers.query(sql), /permission denied/, sql);
+  }
+  for (const change of ['door = given + 1', 'given = reserved + 1', 'reserved = 9007199254740992']) await assert.rejects(buyers.query(`UPDATE waiting_room SET ${change}`), /violates check constraint/, change);
+});
+
+test('the log holds neither a ticket nor a key', async (t) => {
+  const { buy, crowd, log } = await setUp(t, { perSecond: 1 });
+  await crowd(3);
+  const key = randomUUID();
+  const { ticket } = (await buy(key)).json<Queued>();
+  await buy(key, ticket);
+  assert.ok(log.length > 0);
+  assert.ok(!log.some((line) => line.includes(ticket) || line.includes(key)));
+});

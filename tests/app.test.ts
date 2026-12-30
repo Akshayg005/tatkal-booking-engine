@@ -151,6 +151,6 @@ test('an address that cannot be read is refused in the same shape as other error
 
 test('closing the app closes its database connections', async () => {
   const pool = createPool(DATABASE_URL);
-  await buildApp({ paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false }).close();
+  await buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false }).close();
   assert.equal(pool.ended, true);
 });

@@ -29,6 +29,7 @@ export interface Pools {
   buyers: Pool; // Reading and cancelling.
   payments: Pool;
   health: Pool;
+  queue: Pool; // Saving the numbers of the waiting room (0022). A slow save must not hold up /health, nor the other way around.
 }
 
 /** The sizes are starting points. The measurements of Gate 4 decide. */
@@ -41,6 +42,7 @@ export function createPools(databaseUrl: string): Pools {
     buyers: createPool(databaseUrl, { max: 4, wait: 500 }),
     payments: createPool(databaseUrl, { max: 3 }),
     health: createPool(databaseUrl, { max: 1 }),
+    queue: createPool(databaseUrl, { max: 1, wait: 500, statement: 500 }),
   };
 }
 

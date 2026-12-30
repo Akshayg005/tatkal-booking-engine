@@ -16,7 +16,7 @@ async function setUp(t: TestContext) {
   const pools = createPools(DATABASE_URL);
   const pool = pools.sales;
   pool.options.max = 1;
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools, logger: false });
+  const app = buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools, logger: false });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B'], berths: 20 });
   const buy = () => app.inject({

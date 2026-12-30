@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { buildApp } from '../../src/app.ts';
 import { createPool } from '../../src/db.ts';
 import { NO_FIELDS } from '../../src/route-rules.ts';
-import { DATABASE_URL, PAYMENT_SECRET, allFrom } from '../helpers.ts';
+import { DATABASE_URL, PAYMENT_SECRET, QUEUE_SECRET, allFrom } from '../helpers.ts';
 import { openWire, portOf, settlesWithin, until } from './support.ts';
 
 const answer = { type: 'object', additionalProperties: false, properties: { n: { type: 'integer' } } };
@@ -18,7 +18,7 @@ const answer = { type: 'object', additionalProperties: false, properties: { n: {
 /** A listening app whose /slow route needs the database after the shutdown has begun. */
 async function slowApp(t: TestContext) {
   const pool = createPool(DATABASE_URL);
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false });
+  const app = buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: false });
   let started = 0;
   app.get('/slow', { schema: { querystring: NO_FIELDS, response: { 200: answer } } }, async () => {
     started += 1;
@@ -65,7 +65,7 @@ test('the real server answers the request in progress, then exits cleanly', asyn
   // Windows cannot deliver SIGTERM to a process, so a message makes the server raise it on itself.
   const raiseSignals = 'process.on("message", (name) => process.emit(name)); process.channel.unref();';
   const child = fork(fileURLToPath(new URL('../../src/server.ts', import.meta.url)), {
-    env: { ...process.env, DATABASE_URL: wire.url, HOST: '127.0.0.1', PORT: String(port), LOG_LEVEL: 'info', PAYMENT_SECRET },
+    env: { ...process.env, DATABASE_URL: wire.url, HOST: '127.0.0.1', PORT: String(port), LOG_LEVEL: 'info', PAYMENT_SECRET, QUEUE_SECRET },
     execArgv: ['--import', `data:text/javascript,${encodeURIComponent(raiseSignals)}`],
     stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
   });

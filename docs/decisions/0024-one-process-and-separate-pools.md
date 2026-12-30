@@ -37,8 +37,9 @@ Node runs our code on one thread. Do we need more threads or processes for the r
 | Buyers | 4 | Reading and cancelling |
 | Payments | 3 | Payment messages |
 | Health | 1 | `/health`, which shares one question between everybody who asks at the same moment |
+| Queue | 1 | Saving the numbers of the waiting room (0022) |
 
-That is at most 18 connections for one server. PostgreSQL allows 100, and the worker has a pool of its own. These sizes are starting points, and the measurements decide.
+That is at most 19 connections for one server. PostgreSQL allows 100, and the worker has a pool of its own. These sizes are starting points, and the measurements decide.
 
 - **Joining a line waits for its turn** (0020), so it is the slowest work of all. At first it shared the four connections of the buyers. Then 60 people who joined one line were enough to
   refuse every reading and every cancellation, on any train (SEC-042). More than two connections would not help those who join the same line, because only one of them can have the turn.

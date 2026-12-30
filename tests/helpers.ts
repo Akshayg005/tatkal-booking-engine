@@ -11,6 +11,7 @@ import { DATABASE_SERVER } from './database-server.ts';
 // The passwords in compose.yaml. Tests share the PostgreSQL server with the running app, but not its database.
 export const PASSWORDS = { booking_app: 'local-only-app', booking_worker: 'local-only-worker' };
 export const PAYMENT_SECRET = 'only-for-the-tests';
+export const QUEUE_SECRET = 'only-for-the-tests-of-the-queue';
 export const DATABASE_URL = appDatabase('booking_test');
 export const OWNER_DATABASE_URL = withDatabase('booking_test');
 
@@ -31,7 +32,7 @@ export const DEAD_DATABASE_URL = 'postgres://booking:secret-password@127.0.0.1:1
 export const withNewKey = () => ({ 'idempotency-key': randomUUID() });
 
 /** One pool for everything, for tests that need it in their own hands. */
-export const allFrom = (pool: Pool): Pools => ({ sales: pool, joining: pool, buyers: pool, payments: pool, health: pool });
+export const allFrom = (pool: Pool): Pools => ({ sales: pool, joining: pool, buyers: pool, payments: pool, health: pool, queue: pool });
 
 /**
  * Connections on which a sale waits for another one until PostgreSQL gives up after 2 seconds, and not only for 0.2 seconds. For tests in which several
@@ -41,7 +42,7 @@ export const patientPools = (databaseUrl = DATABASE_URL): Pools => allFrom(creat
 
 /** Builds the real app for one test, and closes it (and its pools) when the test ends. */
 export function appForTest(t: TestContext, databaseUrl = DATABASE_URL, pools = createPools(databaseUrl)): FastifyInstance {
-  const app = buildApp({ pools, logger: false, paymentSecret: PAYMENT_SECRET });
+  const app = buildApp({ queue: false, pools, logger: false, paymentSecret: PAYMENT_SECRET });
   t.after(() => app.close());
   return app;
 }

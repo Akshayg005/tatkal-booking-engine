@@ -14,7 +14,7 @@ import { openWire } from './support.ts';
 
 /** A train from A to D, a way to send a booking with a key of our choice, and a look at what was really saved. */
 async function setUp(t: TestContext, berths: number, pools = createPools(DATABASE_URL)) {
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools, logger: false });
+  const app = buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools, logger: false });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B', 'C', 'D'], berths });
   const send = async (key: string, change: object = {}) => {

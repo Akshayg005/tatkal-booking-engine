@@ -28,7 +28,14 @@ const seen = async (list: string, fits: (item: Record<string, unknown>) => boole
   (await send<{ items: Record<string, unknown>[] }>(`${OUTSIDE}/${list}`)).items.find(fits);
 
 const wish = { train: '99001', date: '2030-01-01', class: 'SL', from: 'NDLS', to: 'PRYJ', passengerName: 'Smoke test' };
-const { id, farePaise } = await send<Booking>(`${SERVER}/bookings`, wish, { 'idempotency-key': randomUUID() });
+const key = randomUUID();
+let ticket = ''; // Right after a start, or in a crowd, even the first buyer may have to wait for their turn.
+const { id, farePaise } = await until('our turn', async () => {
+  const answer = await send<Booking & { ticket: string }>(`${SERVER}/bookings`, wish, { 'idempotency-key': key, ...(ticket && { 'queue-ticket': ticket }) });
+  if (answer.status !== 'queued') return answer;
+  ({ ticket } = answer);
+  return undefined;
+});
 const { paymentId } = await send<{ paymentId: string }>(`${OUTSIDE}/pay`, { bookingId: id, amountPaise: farePaise });
 await until('the payment to confirm the booking', async () => (await send<Booking>(`${SERVER}/bookings/${id}`)).status === 'confirmed' || undefined);
 await until('the message to the passenger', () => seen('passenger-messages', (each) => each.bookingId === id && each.kind === 'booking_confirmed'));

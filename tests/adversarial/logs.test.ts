@@ -18,7 +18,7 @@ function appWithLog(t: TestContext, databaseUrl = DATABASE_URL): { app: FastifyI
   const lines: string[] = [];
   const stream = { write: (line: string) => { lines.push(line); } };
   const pool = createPool(databaseUrl);
-  const app = buildApp({ paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: { level: 'info', stream } });
+  const app = buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools: allFrom(pool), logger: { level: 'info', stream } });
   t.after(() => app.close());
   return { app, pool, lines };
 }

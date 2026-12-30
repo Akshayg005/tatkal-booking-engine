@@ -136,7 +136,7 @@ test('refunds and messages count only with the right signature, and only once, b
 test('from the hold to the refund: our server, the worker, the provider and the passenger work together', async (t) => {
   const [pool, worker] = [createPool(appDatabase(DATABASE)), createPool(appDatabase(DATABASE, 'booking_worker'))];
   t.after(() => worker.end());
-  const app = buildApp({ pools: allFrom(pool), logger: false, paymentSecret: PAYMENT_SECRET });
+  const app = buildApp({ queue: false, pools: allFrom(pool), logger: false, paymentSecret: PAYMENT_SECRET });
   t.after(() => app.close());
   const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
   const url = await listen(t, buildOutside({ serverUrl, paymentSecret: PAYMENT_SECRET, outsideSecret: OUTSIDE_SECRET }));

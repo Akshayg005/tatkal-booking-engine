@@ -1,0 +1,269 @@
+// The waiting room (0022), tried alone with a clock of its own: who gets in, in which order, and what a ticket is worth.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { setImmediate as settle } from 'node:timers/promises';
+import { Busy } from '../src/db.ts';
+import { signMessage } from '../src/payment-signature.ts';
+import { WaitingRoom, type Answer, type Numbers } from '../src/waiting-room.ts';
+
+const PER_SECOND = 10;
+const SECRET = 'only-for-the-tests';
+
+/** A room with a clock that only the test moves, and a store that only the test can break. */
+async function open(store: Numbers = { door: 0, given: 0, reserved: 0 }, { secret = SECRET, away = false } = {}) {
+  let now = 1_800_000_000_000;
+  const state = { away, busy: false, saves: 0 };
+  const answer = <T>(value: () => T) => state.away ? Promise.reject(new Error('the database is away')) : Promise.resolve(value());
+  const room = new WaitingRoom({
+    perSecond: PER_SECOND, secret, isBusy: () => state.busy, now: () => now,
+    load: () => answer(() => ({ ...store })),
+    save: (numbers) => answer(() => { state.saves += 1; Object.assign(store, numbers); }),
+  });
+  await room.tick();
+  const pass = async (seconds: number) => { for (let i = 0; i < Math.round(seconds * 10); i += 1) { now += 100; await room.tick(); } };
+  return { room, store, state, pass, moveClock: (milliseconds: number) => { now += milliseconds; } };
+}
+
+interface Person { key: string; ticket?: string }
+const person = (): Person => ({ key: randomUUID() });
+/** Asks as a client does: with the key, and with the latest ticket. Lets the room save its numbers meanwhile. */
+async function ask(room: WaitingRoom, who: Person): Promise<Answer> {
+  const answer = await room.ask(who.key, who.ticket);
+  if (!answer.turn) who.ticket = answer.ticket;
+  await settle();
+  return answer;
+}
+async function join(room: WaitingRoom, people: number): Promise<Person[]> {
+  const crowd = Array.from({ length: people }, person);
+  for (const who of crowd) await ask(room, who);
+  return crowd;
+}
+const nth = (crowd: Person[], number: number): Person => crowd[number] ?? assert.fail(`nobody has number ${number}`);
+
+test('when nobody waits, everybody walks straight in', async () => {
+  const { room, pass } = await open();
+  for (let i = 0; i < 50; i += 1) {
+    await pass(1);
+    assert.equal((await ask(room, person())).turn, true);
+  }
+});
+
+test('a crowd is let in at the fixed speed, first come, first served, and asking more often does not help', async () => {
+  const { room, pass } = await open();
+  await pass(60); // A quiet minute must not add up to a large group that may walk in at once.
+  const crowd = Array.from({ length: 100 }, person);
+  const order: number[] = [];
+  for (const [i, who] of crowd.entries()) if ((await ask(room, who)).turn) order.push(i);
+  assert.equal(order.length, 1, 'only a tenth of a second\'s worth of people may walk straight in');
+  for (let tenth = 1; tenth <= 110; tenth += 1) {
+    await pass(0.1);
+    // Number 99 asks all the time, and the others from the back to the front.
+    if (!order.includes(99)) for (let i = 0; i < 20; i += 1) if (!order.includes(99) && (await ask(room, nth(crowd, 99))).turn) order.push(99);
+    for (const [i, who] of [...crowd.entries()].reverse()) if (!order.includes(i) && (await ask(room, who)).turn) order.push(i);
+    assert.ok(order.length <= 1 + tenth * PER_SECOND / 10, `${order.length} people are in after ${tenth} tenths of a second`);
+  }
+  assert.deepEqual(order, crowd.map((_, i) => i));
+});
+
+test('those who wait hear how many are ahead, and when to ask again', async () => {
+  const { room, pass } = await open();
+  await pass(1);
+  const crowd = await join(room, 501); // The first one is in.
+  for (const [number, ahead, seconds] of [[1, 0, 1], [101, 100, 11], [500, 499, 30]] as const) {
+    const answer = await ask(room, nth(crowd, number));
+    assert.ok(!answer.turn);
+    assert.deepEqual([answer.ahead, answer.askAgainInSeconds], [ahead, seconds]); // Never more than 30 seconds, because the train may be full by then.
+  }
+});
+
+test('a ticket that is made up, changed, of another key or of another secret counts as none, and is no error', async () => {
+  const { room } = await open();
+  const crowd = await join(room, 50);
+  const mine = nth(crowd, 40);
+  const ticket = mine.ticket ?? '';
+  const seconds = Math.floor(1_800_000_000_000 / 1_000);
+  const wrong = {
+    'of somebody else': nth(crowd, 5).ticket, 'a smaller number': ticket.replace(/^\d+/, '2'), 'a later time': ticket.replace(/t=\d+/, `t=${seconds + 60}`), empty: '', nonsense: 'x'.repeat(200),
+    'another secret': `2.${signMessage('queue', 'another-secret-of-somebody', `2.${mine.key}`, seconds)}`,
+    'signed for something else': `2.${signMessage('payment', SECRET, `2.${mine.key}`, seconds)}`,
+    'no number': `x.${signMessage('queue', SECRET, `x.${mine.key}`, seconds)}`,
+  };
+  const { door } = room.numbers();
+  let last = 50 - door;
+  for (const [name, given] of Object.entries(wrong)) {
+    const answer = await ask(room, { key: mine.key, ticket: given });
+    assert.ok(!answer.turn && answer.ahead === last, `${name}: ${JSON.stringify(answer)}, but the line has ${last} people`);
+    last += 1;
+  }
+  const real = await ask(room, mine);
+  assert.ok(!real.turn && real.ahead === 40 - door, 'the real ticket must still be good');
+});
+
+test('a turn is good for a minute after it has come, also for a repeat, and then a new number is needed', async () => {
+  const { room, pass } = await open();
+  const crowd = await join(room, 700); // The last turn comes after 70 seconds.
+  await pass(61);
+  assert.equal((await ask(room, nth(crowd, 15))).turn, true);
+  assert.equal((await ask(room, nth(crowd, 15))).turn, true, 'a repeat after a lost answer goes straight in again');
+  await pass(3);
+  const { door, given } = room.numbers();
+  const late = await ask(room, nth(crowd, 15)); // The turn came after about 2 seconds.
+  assert.ok(!late.turn && late.ahead === given - door, 'a turn that is over must not count any more');
+});
+
+test('the minute starts when the turn comes, not when the number was given out', async () => {
+  const { room, pass } = await open();
+  const crowd = await join(room, 1_500);
+  await pass(121);
+  assert.equal((await ask(room, nth(crowd, 1_150))).turn, true);
+});
+
+test('the door stops while the sales are busy, for longer than a minute too, and nobody loses their turn or their place', async () => {
+  const { room, state, pass } = await open();
+  const crowd = await join(room, 100);
+  await pass(2);
+  const { door } = room.numbers();
+  state.busy = true;
+  await pass(300);
+  assert.equal(room.numbers().door, door);
+  const newcomer = await ask(room, person());
+  assert.ok(!newcomer.turn && newcomer.ahead === 100 - door, 'somebody new gets a place in line, also now');
+  state.busy = false;
+  assert.equal((await ask(room, nth(crowd, 10))).turn, true, 'this turn had come before the door stopped');
+  await pass(1);
+  assert.equal(room.numbers().door, door + PER_SECOND, 'the stop must not add up to a large group either');
+});
+
+test('while the door is stopped, nobody walks straight in, although nobody waits', async () => {
+  const { room, state, pass } = await open();
+  await pass(5);
+  state.busy = true;
+  assert.equal((await ask(room, person())).turn, false);
+});
+
+test('a door that keeps stopping does not keep a turn open for ever', async () => {
+  const { room, state, pass, moveClock } = await open();
+  const crowd = await join(room, 100);
+  await pass(2);
+  state.busy = true;
+  moveClock(3_590_000);
+  assert.equal((await ask(room, nth(crowd, 10))).turn, true);
+  moveClock(20_000);
+  assert.equal((await ask(room, nth(crowd, 10))).turn, false, 'the ticket is more than an hour old');
+});
+
+test('a program that was stuck for long does not let everybody in at once afterwards', async () => {
+  const { room, moveClock } = await open();
+  await join(room, 1_000);
+  const { door } = room.numbers();
+  moveClock(60_000);
+  await room.tick();
+  assert.ok(room.numbers().door <= door + PER_SECOND, `the door went from ${door} to ${room.numbers().door}`);
+  moveClock(-60_000); // A clock that is set back must not move the door back.
+  const after = room.numbers().door;
+  await room.tick();
+  assert.ok(room.numbers().door >= after);
+});
+
+test('if the database is away, the door stops within two seconds, people keep their places, and it goes on by itself', async () => {
+  const { room, state, pass } = await open();
+  const crowd = await join(room, 200);
+  await pass(2);
+  state.away = true;
+  await pass(2);
+  const { door } = room.numbers();
+  await pass(100);
+  assert.equal(room.numbers().door, door);
+  assert.equal((await ask(room, nth(crowd, 199))).turn, false);
+  state.away = false;
+  await pass(3);
+  assert.ok(room.numbers().door > door);
+  assert.equal((await ask(room, nth(crowd, door - 1))).turn, true);
+});
+
+test('a server that starts without a database gives out no number until it has read the saved ones', async () => {
+  const before = await open();
+  const crowd = await join(before.room, 80);
+  await before.pass(2);
+  const after = await open(before.store, { away: true });
+  await assert.rejects(after.room.ask(randomUUID(), undefined), Busy);
+  await assert.rejects(after.room.ask(nth(crowd, 60).key, nth(crowd, 60).ticket), Busy);
+  await after.pass(5);
+  await assert.rejects(after.room.ask(randomUUID(), undefined), Busy);
+  after.state.away = false;
+  await after.pass(1);
+  const old = await ask(after.room, nth(crowd, 60));
+  const newcomer = await ask(after.room, person());
+  assert.ok(!old.turn && old.ahead < 50, 'the old ticket must still be good');
+  assert.ok(!newcomer.turn && newcomer.ahead > old.ahead + 15, 'somebody new must be behind the old line');
+});
+
+test('after a crash, tickets keep their order, and no number is given out twice', async () => {
+  const before = await open();
+  const crowd = await join(before.room, 80);
+  await before.pass(2);
+  const late = nth(await join(before.room, 3), 2); // Joins after the last regular save.
+  const { given } = before.room.numbers();
+
+  const after = await open(before.store); // Only what was saved is left.
+  assert.ok(after.room.numbers().given >= given, 'a number would be given out twice');
+  const newcomer = person();
+  await ask(after.room, newcomer);
+  const waiting = [nth(crowd, 60), late, newcomer];
+  const cameAfter = waiting.map(() => Infinity); // Tenths of a second.
+  for (let tenth = 0; tenth < 600; tenth += 1) {
+    await after.pass(0.1);
+    for (const [i, who] of [...waiting.entries()].reverse()) if (cameAfter[i] === Infinity && (await ask(after.room, who)).turn) cameAfter[i] = tenth;
+  }
+  const [early = NaN, afterThem = NaN, last = NaN] = cameAfter;
+  assert.ok(early < afterThem && afterThem <= last && last < 600, cameAfter.join(', '));
+});
+
+test('after a restart, the first buyer does not wait for numbers that nobody has', async () => {
+  const before = await open();
+  await join(before.room, 300);
+  await before.pass(40);
+  assert.ok(before.store.reserved > before.store.given + 200, 'this test needs a large reserve');
+  const after = await open(before.store);
+  await after.pass(0.1);
+  assert.equal((await ask(after.room, person())).turn, true);
+});
+
+test('people who come in the very same moment all get a place, in their order', async () => {
+  const { room } = await open();
+  const answers = await Promise.all(Array.from({ length: 2_000 }, () => room.ask(randomUUID(), undefined)));
+  assert.deepEqual(answers.map((answer) => (answer.turn ? 0 : answer.ahead + 1)), answers.map((_, i) => i));
+});
+
+test('a ticket from another server that is ahead of this one does not wait for ever', async () => {
+  const [ahead, behind] = [await open(), await open()];
+  const crowd = await join(ahead.room, 40);
+  await behind.pass(5);
+  assert.equal((await ask(behind.room, nth(crowd, 39))).turn, false);
+  await behind.pass(5);
+  assert.equal((await ask(behind.room, nth(crowd, 39))).turn, true);
+  await behind.pass(2);
+  assert.ok(behind.store.reserved >= behind.room.numbers().given, 'the higher number must be saved as taken too');
+});
+
+test('no number is given out that is not saved as taken yet, and who gets none hears "busy"', async () => {
+  const { room, store, state } = await open();
+  state.away = true;
+  let refused = 0;
+  for (let i = 0; i < 200; i += 1) {
+    try { await ask(room, person()); } catch (error) { assert.ok(error instanceof Busy); refused += 1; }
+    assert.ok(room.numbers().given <= store.reserved, `number ${room.numbers().given} is out, but only ${store.reserved} are saved as taken`);
+  }
+  assert.ok(refused > 100, 'the reserve must run out in this test');
+});
+
+test('a crowd does not have to wait for the reserve, and a quiet server does not write all the time', async () => {
+  const { room, state, pass } = await open();
+  await pass(1);
+  const saves = state.saves;
+  await pass(60);
+  assert.equal(state.saves, saves, 'nothing changed, so there is nothing to save');
+  await join(room, 5_000); // Fails with "busy" if a save comes too late.
+  assert.ok(state.saves - saves < 200, `${state.saves - saves} saves for 5,000 people`);
+});

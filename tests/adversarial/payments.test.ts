@@ -12,7 +12,7 @@ import { DATABASE_URL, PAYMENT_SECRET, withNewKey } from '../helpers.ts';
 import { DATE, addTrain } from '../trains.ts';
 
 async function setUp(t: TestContext, holdSeconds: number) {
-  const app = buildApp({ pools: createPools(DATABASE_URL), logger: false, holdSeconds, paymentSecret: PAYMENT_SECRET });
+  const app = buildApp({ queue: false, pools: createPools(DATABASE_URL), logger: false, holdSeconds, paymentSecret: PAYMENT_SECRET });
   t.after(() => app.close());
   const train = await addTrain({ stations: ['A', 'B'], berths: 1 });
   const response = await app.inject({
