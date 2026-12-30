@@ -39,6 +39,11 @@ test('people who were told the truth are no violation', () => withBooking(async 
   assert.deepEqual(await compareWithTold(owner, [told, soldOut]), { violations: [], berthsNobodyKnowsOf: 0, bookedMeanwhile: 0 });
 }));
 
+test('somebody in line has a booking too, and it is noticed if that is not there', () => withBooking(async (owner, told) => {
+  assert.deepEqual((await compareWithTold(owner, [{ ...told, ended: 'waiting' }])).violations, []);
+  assert.deepEqual((await compareWithTold(owner, [{ ...told, ended: 'waiting', booking: randomUUID() }])).violations, ['I3: somebody was told of a booking that is not there, or not theirs: 1']);
+}));
+
 for (const ended of ['sold out', 'refused'] as const) {
   test(`I3: it notices somebody who heard "${ended}" although a request of theirs had made a booking`, () => withBooking(async (owner, { key, askedAt }) => {
     const { violations } = await compareWithTold(owner, [{ key, ended, askedAt }]);

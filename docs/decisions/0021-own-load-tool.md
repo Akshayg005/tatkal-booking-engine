@@ -35,14 +35,16 @@ Our own, `npm run rush`. A user who waits is one small object and one timer, so 
 - **The arrivals:** a third of the users in the first ten seconds (about 3,333 per second), and the others evenly over the rest of the minute (about 1,333 per second). For the saturation curve, a
   steady rate that rises from run to run.
 - **The train:** one, with 576 berths in one class and ten stops, so that nearly everybody comes in vain, as in a real rush.
+- **Waiting for a berth:** with `--waiting 30`, 30 of 100 people ask for a place in line if nothing is free (0020). Everything else about them stays the same. The share is an assumption:
+  nobody has measured how many real buyers would.
 - **Everything runs in containers on one network of their own,** with fixed shares of the processor. Otherwise every request would go through the program with
   which Docker Desktop passes on ports from Windows, and we would measure that. The database is a new one each time.
 - **Two times for every run, always side by side:** how long the request of somebody who was let in takes, which is what the target is about (0006), and how long people waited from
   their arrival to their final answer, which is what they feel.
 - **Times before and after the train is full are kept apart.** Full begins with the first second in which more people hear "sold out" than get a berth. The search for a free berth has
   more to do from then on, so one number for the whole run would mostly say how long the run went on after that moment. Comparisons use runs of the same length that pass it.
-- **It says what else happened:** the busiest statements, and whether PostgreSQL counted its tables again or wrote a checkpoint during the run. On request it keeps the plans that PostgreSQL
-  used (`--plans`) or what the server's thread was doing (`--profile`, read with `node bench/profile.ts`). Both cost a little time, so runs with them are not compared with runs without.
+- **It says what else happened:** the busiest statements, and whether PostgreSQL counted its tables again or wrote a checkpoint during the run. On request it measures how long PostgreSQL plans each
+  statement (`--planning`), or keeps the plans that it used (`--plans`) or what the server's thread was doing (`--profile`, read with `node bench/profile.ts`). All of these cost a little time, so runs with them are not compared with runs without.
 - **At the end, the same check as in the chaos run** looks for violations in the database. The tool also compares what each person was told with what the database holds. Somebody who heard "sold out" although an earlier
   request of theirs had made a booking is a violation (I3). Berths taken for people who never got any answer are counted: nobody made a mistake, but those berths stay blocked until the hold ends.
 

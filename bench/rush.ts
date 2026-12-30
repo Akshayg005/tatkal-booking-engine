@@ -2,7 +2,9 @@
 //   npm run rush                       100,000 people in a minute
 //   npm run rush -- --short            a third of that in 20 seconds, so just as many each second
 //   npm run rush -- --people 5000 --seconds 20 --steady      evenly, for the saturation curve
+//   npm run rush -- --waiting 30       30 of 100 people ask for a place in line if nothing is free
 //   npm run rush -- --json file.json   also writes all numbers into a file
+//   npm run rush -- --planning         also measures how long PostgreSQL plans each statement. It makes the database a little slower.
 //   npm run rush -- --plans file.log   also keeps how PostgreSQL ran one in 20 statements (auto_explain). It makes the database a little slower.
 //   npm run rush -- --profile folder   also writes down what the server's thread was doing, for bench/profile.ts. It makes the server a little slower.
 // Everything runs in containers of its own, on a network of its own, with the limits of compose.yaml. They are removed afterwards. The running service is not
@@ -25,7 +27,7 @@ import { summarize, timesOf, type Summary, type Times } from './summary.ts';
 
 const { values: options } = parseArgs({ options: {
   people: { type: 'string' }, seconds: { type: 'string' }, seed: { type: 'string', default: '1' }, programs: { type: 'string', default: '3' },
-  patience: { type: 'string' }, short: { type: 'boolean', default: false }, steady: { type: 'boolean', default: false }, json: { type: 'string' }, profile: { type: 'string' }, plans: { type: 'string' },
+  patience: { type: 'string' }, short: { type: 'boolean', default: false }, steady: { type: 'boolean', default: false }, json: { type: 'string' }, profile: { type: 'string' }, plans: { type: 'string' }, waiting: { type: 'string' }, planning: { type: 'boolean', default: false },
 } });
 const number = (text: string | undefined, normal: number) => {
   const value = Number(text ?? normal);
@@ -34,7 +36,7 @@ const number = (text: string | undefined, normal: number) => {
 };
 const crowd: Crowd = {
   people: number(options.people, options.short ? 33_333 : 100_000), seconds: number(options.seconds, options.short ? 20 : 60),
-  shape: options.steady ? 'steady' : 'rush', seed: number(options.seed, 1), stations: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'],
+  shape: options.steady ? 'steady' : 'rush', seed: number(options.seed, 1), stations: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'], waiting: number(options.waiting, 0) / 100,
 };
 const PROGRAMS = number(options.programs, 3); // That play the crowd. One processor core each.
 const PATIENCE = number(options.patience, options.short ? 15 : 30) * 1_000;
@@ -81,7 +83,7 @@ async function startService(): Promise<void> {
   await docker('network', 'create', NAME);
   await docker('run', '--detach', '--name', `${NAME}-db`, '--network', NAME, '--network-alias', 'db', ...LIMITS.db, ...LOGS, '--publish', '127.0.0.1::5432',
     ...env({ POSTGRES_USER: 'booking', POSTGRES_PASSWORD: 'only-for-rush', POSTGRES_DB: 'booking' }), postgres, 'postgres', '-c', 'log_min_error_statement=panic', '-c', 'log_error_verbosity=terse',
-    '-c', `shared_preload_libraries=pg_stat_statements${options.plans === undefined ? '' : ',auto_explain'}`, '-c', 'pg_stat_statements.track=all', '-c', 'pg_stat_statements.track_utility=off',
+    '-c', `shared_preload_libraries=pg_stat_statements${options.plans === undefined ? '' : ',auto_explain'}`, '-c', 'pg_stat_statements.track=all', '-c', 'pg_stat_statements.track_utility=off', '-c', `pg_stat_statements.track_planning=${options.planning ? 'on' : 'off'}`,
     ...(options.plans === undefined ? [] : ['auto_explain.log_min_duration=0', 'auto_explain.sample_rate=0.05', 'auto_explain.log_analyze=on', 'auto_explain.log_timing=off', 'log_autovacuum_min_duration=0', 'log_checkpoints=on', 'log_line_prefix=%m '].flatMap((setting) => ['-c', setting]))); // Counts what each statement costs. Only here.
   ownerUrl = `postgres://booking:only-for-rush@${await docker('port', `${NAME}-db`, '5432')}/booking`;
   await until('PostgreSQL', () => asOwner((owner) => owner.query('SELECT 1')));
@@ -160,7 +162,7 @@ async function readUpkeep(): Promise<Record<string, unknown> | undefined> {
 async function readStatements(): Promise<Record<string, unknown>[]> {
   return asOwner(async (owner) => (await owner.query<Record<string, unknown>>(`
     SELECT left(regexp_replace(query, '\\s+', ' ', 'g'), 70) AS statement, calls::integer, round(total_exec_time)::integer AS "ms in all", round(mean_exec_time::numeric, 2)::float AS "ms each",
-      (shared_blks_hit / calls)::integer AS "blocks each", rows::integer
+      ${options.planning ? 'round((total_plan_time / calls)::numeric, 2)::float AS "planning, ms each", ' : ''}(shared_blks_hit / calls)::integer AS "blocks each", rows::integer
     FROM pg_stat_statements WHERE userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user) ORDER BY total_exec_time DESC LIMIT 12`)).rows);
 }
 
@@ -196,9 +198,9 @@ function print(summary: Summary, busy: Record<string, Times>): void {
   console.log('\nEvery request, by its answer. Times count from when it should have been sent.');
   console.table(Object.fromEntries(summary.kinds.map(({ what, kind, ...rest }) => [`${what}: ${kind}`, times(rest)])));
   console.log('Hold requests that were served, and whole visits from arrival to final answer:');
-  const [berths, soldOut] = ['201', '409 sold_out'].map((kind) => summary.kinds.find((each) => each.what === 'hold' && each.kind === kind) ?? timesOf([]));
+  const [berths, places, soldOut] = ['201', '201 waiting', '409 sold_out'].map((kind) => summary.kinds.find((each) => each.what === 'hold' && each.kind === kind) ?? timesOf([]));
   console.table({
-    'served requests': times(summary.served), '  of these, a berth (201)': times(berths as Times), '  of these, "sold out"': times(soldOut as Times),
+    'served requests': times(summary.served), '  of these, a berth (201)': times(berths as Times), '  of these, a place in line': times(places as Times), '  of these, "sold out"': times(soldOut as Times),
     '  before the train was full': times(summary.beforeFull), '  after that': times(summary.afterFull), 'whole visits': times(summary.visits),
     'the tool was late by': times(summary.late), 'an answer lay unread for': times(summary.unread),
   });

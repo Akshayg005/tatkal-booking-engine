@@ -4,19 +4,22 @@ import { once } from 'node:events';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test, type TestContext } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { makePerson, play, type Crowd, type Plan } from '../bench/people.ts';
 import { percentile, summarize, timesOf } from '../bench/summary.ts';
 
 const STATIONS = ['A', 'B', 'C', 'D'];
 const crowd = (people: number, seconds: number, shape: Crowd['shape'] = 'steady'): Crowd => ({ people, seconds, shape, seed: 7, stations: STATIONS });
 type Reply = (status: number, body: object) => void;
+interface Seen { path: string; key: string; body: string }
 
-/** A server that does what "act" says with each request. "seen" has the path, the key and the time of each. */
-async function openServer(t: TestContext, act: (reply: Reply, seen: { path: string; key: string }, request: http.IncomingMessage) => void) {
-  const seen: { path: string; key: string }[] = [];
+/** A server that does what "act" says with each request. "seen" has the path, the key and the text of each. */
+async function openServer(t: TestContext, act: (reply: Reply, seen: Seen, request: http.IncomingMessage) => void) {
+  const seen: Seen[] = [];
   const server = http.createServer((request, response) => {
-    request.resume().once('end', () => {
-      const one = { path: request.url ?? '', key: String(request.headers['idempotency-key']) };
+    let body = '';
+    request.setEncoding('utf8').on('data', (chunk: string) => { body += chunk; }).once('end', () => {
+      const one = { path: request.url ?? '', key: String(request.headers['idempotency-key']), body };
       seen.push(one);
       act((status, body) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body)), one, request);
     });
@@ -41,6 +44,27 @@ test('the same seed gives the same people, however many programs share them, and
     assert.match(key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.ok(STATIONS.indexOf(from) < STATIONS.indexOf(to));
   }
+});
+
+test('some people want to wait for a berth, and are the same people otherwise', () => {
+  const all = (waiting?: number) => Array.from({ length: 2_000 }, (_, number) => makePerson({ ...crowd(2_000, 60), ...(waiting !== undefined && { waiting }) }, number));
+  assert.equal(all().filter(({ waitlist }) => waitlist).length, 0);
+  const share = all(0.3).filter(({ waitlist }) => waitlist).length / 2_000;
+  assert.ok(share > 0.26 && share < 0.34, String(share));
+  const others = (people: ReturnType<typeof all>) => people.map(({ random, ...rest }) => ({ ...rest, waitlist: undefined, next: random() }));
+  assert.deepEqual(others(all(0.3)), others(all()));
+});
+
+test('somebody who gets a place in line is done, and only those who want one ask for it', async (t) => {
+  const { server, seen } = await openServer(t, (reply, { path, body }) => reply(path === '/bookings' ? 201 : 200, { id: 'id', status: body.includes('"waitlist":true') ? 'waiting' : 'held', farePaise: 1 }));
+  const { sent, visits } = await start(server, { ...crowd(100, 0.5), waiting: 0.5 });
+  const { served, kinds } = summarize([{ asked: sent.length, sent, visits }], 1);
+  const ended = (how: string) => visits.filter((visit) => visit.ended === how);
+  assert.ok(ended('waiting').length > 20 && ended('held').length > 20 && ended('waiting').length + ended('held').length === 100, JSON.stringify(kinds));
+  assert.ok(ended('waiting').every(({ booking }) => booking === 'id')); // So that the booking can be looked for later.
+  assert.equal(served.count, 100);
+  assert.equal(kinds.find(({ kind }) => kind === '201 waiting')?.count, ended('waiting').length);
+  assert.equal(seen.filter(({ path }) => path !== '/bookings').length, ended('held').filter(({ number }) => makePerson(crowd(100, 0.5), number).then !== 'leave').length); // Nobody pays for a place in line.
 });
 
 test('a third of a rush comes in the first sixth of the time, and the others evenly after that', () => {
@@ -97,7 +121,13 @@ test('what the tool could not send in time is counted, and makes the run worthle
 });
 
 test('answers that come while the tool itself is busy are counted as unread, and not only as slow', async (t) => {
-  const { server } = await openServer(t, (reply) => { setTimeout(() => reply(409, { error: 'sold_out' }), 300); });
+  // In a thread of its own, so that it goes on answering while this program is busy.
+  const thread = new Worker(`const server = require('node:http').createServer((request, response) => {
+    request.resume().once('end', () => setTimeout(() => response.writeHead(409, { 'content-type': 'application/json' }).end('{"error":"sold_out"}'), 300));
+  }).listen(0, '127.0.0.1', () => require('node:worker_threads').parentPort.postMessage(server.address().port));`, { eval: true });
+  t.after(() => thread.terminate());
+  const [port] = await once(thread, 'message') as [number];
+  const server = `http://127.0.0.1:${port}`;
   setTimeout(() => { for (const end = performance.now() + 400; performance.now() < end;); }, 700); // This program does nothing else in that time.
   const report = await start(server, crowd(400, 1));
   const summary = summarize([report], 1);

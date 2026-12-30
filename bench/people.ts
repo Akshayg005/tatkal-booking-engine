@@ -12,6 +12,8 @@ export interface Person {
   /** What they do with a berth, and after how many pauses. */
   then: 'pay' | 'cancel' | 'leave';
   after: number;
+  /** Asks for a place in line if nothing is free. */
+  waitlist: boolean;
   random: () => number; // For how long they wait before they try again.
 }
 
@@ -22,6 +24,8 @@ export interface Crowd {
   shape: 'rush' | 'steady';
   seed: number;
   stations: string[];
+  /** The share of the people who would wait for a berth, from 0 to 1. */
+  waiting?: number;
 }
 
 /** The same numbers from 0 to 1 for the same seed (the generator "mulberry32"). */
@@ -36,7 +40,7 @@ export function randomFrom(seed: number): () => number {
 }
 
 /** The person with this number. Several programs can share a crowd, and each makes only its own part. */
-export function makePerson({ people, seconds, shape, seed, stations }: Crowd, number: number): Person {
+export function makePerson({ people, seconds, shape, seed, stations, waiting = 0 }: Crowd, number: number): Person {
   const hash = createHash('sha256').update(`${seed} ${number}`).digest();
   const random = randomFrom(hash.readUInt32LE(16));
   const early = shape === 'rush' && number < people / 3;
@@ -50,6 +54,7 @@ export function makePerson({ people, seconds, shape, seed, stations }: Crowd, nu
     arrival: (begin + random() * length) * 1_000,
     key: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`,
     from: stations[from] ?? '', to: stations[to] ?? '', then, after: 2 + random() * 8, random,
+    waitlist: hash.readUInt32LE(20) / 2 ** 32 < waiting, // Not from random(), so that everything else about them stays the same whatever the share.
   };
 }
 
@@ -75,11 +80,11 @@ export interface Sent {
   unread: number;
 }
 /** One line for each person. "asked" is when their last request was due. */
-export interface Visit { number: number; ended: 'held' | 'sold out' | 'refused' | 'no final answer'; took: number; tries: number; asked: number; booking?: string }
+export interface Visit { number: number; ended: 'held' | 'waiting' | 'sold out' | 'refused' | 'no final answer'; took: number; tries: number; asked: number; booking?: string }
 /** "asked" is counted when a request is made, and "sent" is written when it ends, so they show whether one was lost. */
 export interface Report { asked: number; sent: Sent[]; visits: Visit[] }
 
-interface Answer { kind: string; body: { id?: string; farePaise?: number; error?: string } }
+interface Answer { kind: string; body: { id?: string; farePaise?: number; status?: string; error?: string } }
 
 const round = (milliseconds: number) => Math.round(milliseconds * 10) / 10;
 
@@ -119,6 +124,7 @@ export async function play(plan: Plan): Promise<Report> {
       response.setEncoding('utf8').on('data', (chunk: string) => { text += chunk; });
       response.once('end', () => {
         const answer = readJson(text);
+        if (response.statusCode === 201 && answer.status === 'waiting') return finish('201 waiting', answer);
         finish(response.statusCode === 201 || response.statusCode === 200 ? String(response.statusCode) : `${response.statusCode} ${answer.error ?? ''}`.trim(), answer);
       });
       response.once('close', () => finish('cut off')); // Without an end.
@@ -143,12 +149,12 @@ export async function play(plan: Plan): Promise<Report> {
 
   const visit = async (number: number) => {
     const person = makePerson(plan.crowd, number);
-    const wish = JSON.stringify({ train: plan.train, date: plan.date, class: 'SL', from: person.from, to: person.to, passengerName: 'Asha' });
-    const { answer, tries, asked } = await insist(person, person.arrival, (kind) => /^(201|409 sold_out|4(?!0[89]|29)\d\d\b.*)$/.test(kind),
+    const wish = JSON.stringify({ train: plan.train, date: plan.date, class: 'SL', from: person.from, to: person.to, passengerName: 'Asha', ...(person.waitlist && { waitlist: true }) });
+    const { answer, tries, asked } = await insist(person, person.arrival, (kind) => /^(201\b.*|409 sold_out|4(?!0[89]|29)\d\d\b.*)$/.test(kind),
       (at) => send('hold', at, '/bookings', { 'idempotency-key': person.key }, wish));
-    const ended = !answer ? 'no final answer' : answer.kind === '201' ? 'held' : answer.kind === '409 sold_out' ? 'sold out' : 'refused';
+    const ended = !answer ? 'no final answer' : answer.kind === '201' ? 'held' : answer.kind === '201 waiting' ? 'waiting' : answer.kind === '409 sold_out' ? 'sold out' : 'refused';
     const { id, farePaise } = answer?.body ?? {};
-    report.visits.push({ number, ended, took: round(now() - person.arrival), tries, asked: round(asked), ...(ended === 'held' && { booking: id }) });
+    report.visits.push({ number, ended, took: round(now() - person.arrival), tries, asked: round(asked), ...((ended === 'held' || ended === 'waiting') && { booking: id }) });
     if (ended !== 'held' || person.then === 'leave') return;
     const next = now() + person.after * plan.pause;
     const isDone = (kind: string) => /^(200|4)/.test(kind);

@@ -18,7 +18,7 @@ export interface Summary {
   requests: number;
   /** For each kind of answer by itself. Quick refusals would otherwise make the slow successes look good. */
   kinds: ({ what: Sent['what']; kind: string } & Times)[];
-  /** Hold requests that got what they asked for: a berth, or a clear "sold out". */
+  /** Hold requests that got what they asked for: a berth, a place in line, or a clear "sold out". */
   served: Times;
   /** The first second in which more people heard "sold out" than got a berth, and the served requests that were due before and after it began. The search has more to do then. */
   fullAfter: number | undefined;
@@ -40,7 +40,7 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
   const sent = reports.flatMap((report) => report.sent);
   const visits = reports.flatMap((report) => report.visits);
   const groups = Map.groupBy(sent, ({ what, kind }) => `${what} ${kind}`);
-  const isServed = ({ what, kind }: Sent) => what === 'hold' && (kind === '201' || kind === '409 sold_out');
+  const isServed = ({ what, kind }: Sent) => what === 'hold' && (kind === '201' || kind === '201 waiting' || kind === '409 sold_out');
   const isRefused = ({ kind }: Sent) => kind === '503 busy' || kind === '409 just_sold';
   const held = ({ kind }: Sent) => kind === '201';
   const served = sent.filter(isServed);
