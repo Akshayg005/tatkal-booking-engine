@@ -24,7 +24,8 @@ import { findProblemsNow } from '../chaos/check.ts';
 import { createPools } from '../src/db.ts';
 import { migrate } from '../src/migrate.ts';
 import { compareWithTold, type Comparison } from './check.ts';
-import { makePerson, type Crowd, type Plan, type Report, type Sent, type Visit } from './people.ts';
+import { makePerson, type Crowd, type Plan, type Report, type Visit } from './people.ts';
+import { readReport } from './report-lines.ts';
 import { summarize, timesOf, type Summary, type Times } from './summary.ts';
 
 const { values: options } = parseArgs({ options: {
@@ -121,15 +122,7 @@ async function playPart(part: number, startAt: number): Promise<Report> {
   const plan: Plan = { server: 'http://app:3000', startAt, crowd, part, parts: PROGRAMS, train: TRAIN, quietTrain: QUIET, date: DATE, paymentSecret: PAYMENT_SECRET, patience: PATIENCE, timeout: 10_000, pause: 1_000, connections: 10_000 };
   const child = spawn('docker', ['run', '--rm', '--name', `${NAME}-people-${part}`, '--network', NAME, ...LIMITS.people, ...FEW_FREEDOMS, '--ulimit', 'nofile=20000', '--log-driver', 'none',
     '--volume', `${path.join(root, 'bench')}:/app/bench:ro`, ...env({ PLAN: JSON.stringify(plan) }), 'tatkal-rush', 'node', 'bench/people-start.ts'], { stdio: ['ignore', 'pipe', 'inherit'] });
-  const report: Report = { asked: -1, sent: [], visits: [] };
-  for await (const line of createInterface({ input: child.stdout })) {
-    const values = JSON.parse(line) as number | [string, number, number, string, number, number] | [number, Visit['ended'], number, number, number, string | null, number | null, boolean];
-    if (typeof values === 'number') report.asked = values;
-    else if (typeof values[0] === 'string') report.sent.push({ what: values[0] as Sent['what'], at: values[1] as number, late: values[2], kind: values[3] as string, took: values[4], unread: values[5] as number });
-    else report.visits.push({ number: values[0], ended: values[1] as Visit['ended'], took: values[2], tries: values[3] as number, asked: values[4], ...(values[5] !== null && { booking: String(values[5]) }), ...(typeof values[6] === 'number' && { line: values[6] }), ...(values[7] === true && { elsewhere: true }) });
-  }
-  if (report.asked !== report.sent.length) throw new Error(`program ${part} of the crowd made ${report.asked} requests, but reported ${report.sent.length}`);
-  return report;
+  return readReport(createInterface({ input: child.stdout }));
 }
 
 /** How busy each container is, in % of one processor core, as Docker says about once a second. */
