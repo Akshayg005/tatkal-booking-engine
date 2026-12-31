@@ -68,9 +68,10 @@ is nobody to share the answers with.
   | 60 stops, half of all parts sold, at random | 200 | not timed | 39 ms |
 
   (Median of 5 on a laptop, in a database that did nothing else, 2026-12-31. For all 1,770 journeys of 60 stops, both gave the same answers.)
+  While others book and cancel on the train with 60 stops, one pass takes longer: half of them 40 to 81 ms, the longest 287 ms. These times are rough, from a laptop that was doing other work as well. They are still far below the limit of a second.
 - **What it may cost at worst.** The runs are searched one after the other, beginning with the one that was asked about last, on one connection. That costs one trip to the database for each: 200 journeys on 200 different full trains took 0.47 seconds of every second. After half a second, no further search begins in this round. A single one is ended by the database after
   a second. That run then rests for 10 seconds, and comes last when it is tried again. So a slow train costs its own answers: its buyers go through the door. The others can miss a round when it is slow for the first time, and then their buyers go
-  through the door for about a second. If a search fails for any other reason, the round ends, and the next one begins a second later.
+  through the door for about a second. Each later try of the slow train can cost them another short gap: in a test of 45 seconds with three other runs, a first gap of 1.1 seconds and then two of 31 and 46 ms, and they had their answers from memory 97% of the time (a busy laptop again). If a search fails for any other reason, the round ends, and the next one begins a second later.
 - **Database connections of its own** for the looks and the searches: three. In a rush of 1,700 people a second, the looks are a load of their own, which must not take connections from sales, or from people who read or cancel.
 
 ### What is not remembered

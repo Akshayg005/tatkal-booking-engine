@@ -1087,7 +1087,7 @@ For fixed findings, the location and evidence describe the code as it was before
   Before, it was an error of level 50. PostgreSQL uses the same code when somebody cancels a statement by hand.
 - **Attack:** No attack is needed. If one statement is always too slow, because of a lost index or a lock that nobody releases, buyers have paid, their bookings run out, and nothing in the log looks like a failure.
 - **Suggested fix:** Not tried: keep the answer `busy`, but write a warning or an error when a statement reaches its limit, at least for payments.
-- **Re-tested:** not yet
+- **Re-tested:** not yet. Changed in `bb8d2de`: a statement over its limit is a warning, and for a payment also an error with the number of the payment. The answer stays `busy`
 
 <!-- Format for each finding:
 

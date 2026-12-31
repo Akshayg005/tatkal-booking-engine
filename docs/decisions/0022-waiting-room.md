@@ -97,6 +97,16 @@ walks straight in and then hears `busy` would come back without a number, and en
 - **What slows the door down:** as many sales waiting for a connection as there are connections for sales. Then it goes on at a tenth of its speed, and nobody walks straight in. People who join a waitlist do not count: one slow line would then slow down the sales of all trains.
   - **Why it does not stop,** as it did at first: whoever keeps the sales busy could then shut out everybody else for up to an hour (SEC-049). One key alone can no longer do that (0023), but many keys can.
   - **What it costs:** when too much is going on already, up to a tenth more comes in. Nobody waits longer than half a second for a connection, and at most 50 people wait. Whoever does not fit in hears `busy` and keeps their turn. What it does to the target of 0.5 seconds has not been measured yet.
+    What it does to newcomers while one client repeats bookings that it already has (a door of 100 a second, five newcomers a second, all of them got their berth):
+
+    | The one client | Newcomers wait, half / longest |
+    |---|---|
+    | nothing | 11 ms / 51 ms |
+    | 1 key over 24 connections | 14 ms / 63 ms |
+    | 24 keys, a connection each | 300 ms / 372 ms |
+    | 60 keys, a connection each | 1.4 s / 5.7 s |
+
+    With so few newcomers, no line formed in front of the slow door. In a rush, one would. The times are rough: the laptop was doing other work beside this (2026-12-31).
   - **Time counts for as much as the door moves.** A second in which the door is slow counts as a tenth of an open second. So a turn lasts longer while the sales are busy, up to ten minutes instead of the
     full hour as before. Only whoever hears `busy` can renew it until the hour ends.
   - **After a crash, the jump over numbers that nobody has waits** until the sales are not busy. Those who came in the last second before the crash may have some of these numbers, and would all come at once.
@@ -123,7 +133,9 @@ The line begins anew (tried with the whole system on 2026-12-30). Everybody who 
 - **Two crashes within one line:** the second start no longer knows which numbers the first one skipped. They count as people then, and the door needs time to walk past them: a second for every `QUEUE_PER_SECOND` of them.
 - **One client can take tens of thousands of numbers** and never use them (SEC-048). Every request with a new key gets one, and the server cannot tell one client from another. In a test, about 35,000 numbers taken in 16 seconds put 6 minutes between the next
   person and the door, for every train. A restart does not help, because the numbers are saved. This needs a limit for each client (Gate 6). Checking that the train exists before giving out a number would stop nobody who names a real one. A line for each train run would keep the harm to one train.
-- **One client with many keys can still keep the sales busy** (SEC-049, SEC-018). Turns can be collected: in a test, 2,990 of them, gathered in half a minute, were used at one moment. 509 were served, and 2,481 heard `busy`. While somebody does that, the door moves at a tenth of its speed, and everybody waits
+- **One client with many keys can still keep the sales busy** (SEC-049, SEC-018). Turns can be collected: in a test, 2,990 of them, gathered in half a minute, were used at one moment. 509 were served, and 2,481 heard `busy`. In a later test, 5,000 were used at one moment, and whoever heard `busy` asked again: all were served within 33 seconds, up to about 240 a second, although the door itself went at 10.
+  Of the ordinary buyers beside them, half waited 3.3 seconds, and the last one 27. With three times as many ordinary buyers, and the server killed after 4 seconds, it was 16 and 34.5 seconds. Nobody lost a turn or a place. (Rough times, from a busy laptop.)
+  While somebody does that, the door moves at a tenth of its speed, and everybody waits
   up to ten times as long. This too needs a limit for each client (Gate 6).
 - **People who never come back** still use up their turn. Selling the berths takes little longer through that: at 100 people a second, all 576 berths were held after 6.4 seconds if everybody comes back, after 11.7 seconds if half of them
   are gone, and after 57 seconds if 90% are gone. These numbers come from a simulation in invented time, in which a sale costs nothing.
