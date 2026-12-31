@@ -27,8 +27,10 @@ const RULES: Record<string, string> = {
     SELECT id AS what FROM bookings WHERE status = 'held' AND hold_expires_at < now()`,
   'I3: a buyer has no booking, or a booking has no buyer': `
     SELECT coalesce(k.id, b.id) AS what FROM bookings k FULL JOIN seen_buyers b ON b.id = k.id WHERE k.id IS NULL OR b.id IS NULL`,
+  // One person for each journey is enough, because the answer is the same for all who wait for it. After a rush, 28,000 people wait for 45 journeys.
   'I4: somebody waits while a berth is free for their journey': `
-    SELECT w.id AS what FROM bookings w JOIN berths b USING (train_number, class) WHERE w.status = 'waiting' AND NOT EXISTS (
+    WITH w AS MATERIALIZED (SELECT DISTINCT ON (run_id, class, from_stop, to_stop) * FROM bookings WHERE status = 'waiting')
+    SELECT w.id AS what FROM w JOIN berths b USING (train_number, class) WHERE NOT EXISTS (
       SELECT FROM bookings k WHERE k.run_id = w.run_id AND k.berth_id = b.id AND k.${TAKEN} AND k.from_stop < w.to_stop AND w.from_stop < k.to_stop)`,
   // The later person got a berth while an earlier one was waiting, whose journey lies within theirs, so it would have fitted. The times are those at which the
   // transactions began. PostgreSQL ends every statement after 2 seconds, so a smaller difference says nothing about the order.

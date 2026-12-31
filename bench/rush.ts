@@ -227,6 +227,8 @@ try {
   const busy = stopWatching();
   const summary = summarize(reports, Math.max(1, Math.round(crowd.seconds / 30)));
   const errors = await readErrors();
+  // First without the checks: if one of them fails, the numbers of a long run are not lost. But then nothing is known about the promises, and the file says so.
+  if (options.json) await writeFile(options.json, `${JSON.stringify({ conditions, summary, busy, errors, violations: ['NOT CHECKED: the tool stopped before it had compared the bookings'] }, undefined, 2)}\n`);
   const { violations, ...holds } = await findViolations(reports.flatMap(({ visits }) => visits), startAt);
   const statements = await readStatements();
   const upkeep = { 'run started': new Date(startAt), ...await readUpkeep() };
