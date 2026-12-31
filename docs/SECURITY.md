@@ -77,6 +77,8 @@ Checked without a finding:
 - `booking_app` has only `SELECT`/`UPDATE` on the three number columns of `waiting_room`: it cannot delete the row, insert, truncate, lower the numbers (the trigger refuses), disable the trigger, drop the function, or set `session_replication_role`. `booking_worker` cannot even read the table.
 - The room remembers no people: 300 connections joining for 10 seconds (about 48,000 numbers given out) left every newcomer, read and `/health` answered, the slowest 884 ms, and memory at 183 MB. So it does not make SEC-018 worse for memory, and against the 300-connection flood that still shuts out reads and cancellations (SEC-042) the newcomers themselves stay fast.
 
+Nineteenth audit: 2026-12-30, on commit `9b7f190` (Gate 4: the fixes for SEC-043 to SEC-046, and the simulated crowd now goes through the room), in a PostgreSQL container of its own, with the real server from a frozen copy. It re-tested SEC-042 to SEC-046 and accepted SEC-047.
+
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -914,7 +916,7 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-042: sixty connections of one client keep everybody from cancelling, reading or booking
 
 - **Severity:** Medium (High once deployed)
-- **Status:** open (joining a line is fixed, reading and booking are not)
+- **Status:** open (joining and the full-train flood are handled, the read flood is not)
 - **Location:** `src/db.ts` lines 36 to 41 and 53 to 57, `src/routes/bookings.ts` lines 64 to 78
 - **Evidence:** Each kind of work now has a few connections, and once 50 requests wait for them, the next one is refused at once. So whoever keeps 50 waiting shuts out everybody else. During each flood, 40 other requests of each kind were sent, for other
   trains:
@@ -934,60 +936,62 @@ For fixed findings, the location and evidence describe the code as it was before
   - Joining has 2 connections of its own (`11713a9`). With 60 connections joining one line, every read, cancellation, payment, `/health` and booking on another train got its normal answer, in 3 runs. With 300, 4 runs answered 60 of 60 reads, and other runs refused 1 to 3 reads or cancellations.
     In one more run all 39 reads and all 39 cancellations got a 503, while another heavy test used the same database. So a busy database still shuts them out.
   - The other two floods still work. With 60 connections reading unknown ids, 32 of 40 reads and 35 of 40 cancellations got a 503. With 60 booking a full train, 34 of 40 bookings on another train did.
+- **Re-tested:** 2026-12-30, nineteenth audit, on `9b7f190`, still open, but smaller. Joining still has its own pool: a 60- or 300-connection join flood left every read, cancellation, booking and `/health` answered (slowest 380 ms at 300). A flood of 60 or 300 bookings on a full train no longer shuts out other work either, because those bookings now go through the waiting room and get 202 `queued` instead of filling the sales pool (all 40 probe reads, cancellations and bookings answered). What remains: 60 connections reading unknown ids still gave 503 to 33 of 40 reads and 34 of 40 cancellations (39 of 40 each with 300 connections), because reading and cancelling share one 4-connection pool with no per-client limit. Bookings and `/health` were never touched. Only a per-client limit (SEC-015, SEC-018) closes this last gap.
 
 ### SEC-043: a run with many cancelled bookings makes every search for a berth read the whole table
 
 - **Severity:** Low today (Medium once deployed)
-- **Status:** open (fixed in `f93357d`, not yet re-tested)
+- **Status:** fixed
 - **Location:** `src/bookings.ts` lines 112 to 123 (`tryToBook`), `migrations/0014-joining-with-one-list.sql`
 - **Evidence:** The search for a free berth, and the same check when joining a line, make a list of the taken berths with `NOT IN` (0024), which no longer depends on when PostgreSQL last counted the table. That holds while the table is small or the statistics are stale: on a fresh table of 1.2 million rows, a search took 5 ms. But once the table is counted and one run has many rows, PostgreSQL misjudges how many are held, drops the index and reads the whole table. With one popular train that had about 600,000 cancelled bookings beside 5,000 held, and seven other full trains (1.2 million rows in all), one search took 220 to 270 ms, against 3 to 5 ms with only this train's 50,000 to 200,000 cancelled rows. Under load it is worse: eight connections with the sales limit of one second managed **zero** finished searches a second in the 1.2-million case (40 hit the limit), against about 300 a second once the table was trimmed. An extra statistic over run and status together did not help. Joining a line stayed fast throughout (6 ms), because it looks the taken berths up by run and berth id.
 - **Attack:** A client books and cancels on one train all night (SEC-018), so that run fills with cancelled rows. After PostgreSQL counts the table by itself, every search for a berth on that train reads the whole table, and in the rush those searches time out, so nobody can hold a berth on it.
 - **Not isolated:** The fast comparison had neither the seven other full trains nor most of the cancelled rows, so which of the two causes the slow plan is not known. What was measured is only this: 5 ms before `ANALYZE`, 222 to 270 ms after it, with the planner expecting 175,467 rows. The rows were
   inserted by the owner. That one client can get there by booking and cancelling alone is an assumption.
 - **Suggested fix:** First find out which rows cause it. Then remove old cancelled and expired bookings (the job already wanted for SEC-018), so a run does not keep millions of dead rows. Consider a partial index, or splitting bookings by run, so the planner keeps to the index. The 16-second case in the note under 0024 needs `work_mem` far below the default; a client outside cannot set that, and `booking_app` can set it only for itself. The 16 seconds are not ruled out: 317 ms was measured with a small `work_mem` while the whole table was read anyway, and more rows, which could push the estimate past the limit in that note, were not tried.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-30, nineteenth audit, on `9b7f190`, fixed by migration 0016 (an index keyed on the run only for held and confirmed bookings). Cause now isolated, with the old `tryToBook` as a control on the very same rows. On 1.2 million rows once PostgreSQL had counted them (about 600,000 cancelled on the hot run, 5,000 held, seven other full trains): the old search took 110 ms and finished 0 searches a second on 8 connections at the 1 s limit (32 timed out); the new one 3.4 ms, about 237 a second. With the index freshly added to an already-counted table, as 0016 does, and not analyzed since: old 267 ms, new 3.3 ms. On 2.76 million rows: old 51 ms, new 6.9 ms. Removing the seven other trains but keeping the cancelled rows brought the old search back to 18 ms, so the slow plan needs both many dead rows on the run and other runs full; the index fixes it in every case (new search 3 to 11 ms throughout). The first join on a fresh connection was 9 to 10 ms counted, and 44 to 96 ms only on the 2.76-million table (the insert into a huge table, not the search).
 
 ### SEC-044: a setting that the server's database user gives itself outlives the intruder
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open (fixed in `62467cb`, not yet re-tested)
+- **Status:** fixed
 - **Location:** `src/migrate.ts`, where the setup sets the passwords of both users
 - **Evidence:** Every PostgreSQL user may change its own stored settings. After `ALTER ROLE booking_app SET default_transaction_read_only = on`, the setup ran again without an error, a new server started and `/health` said ok, but every booking got a 500. With an empty `search_path`, the server did not
   start and named a missing migration as the reason. The same works for one database only (`IN DATABASE`). `ALTER ROLE booking_app RESET ALL`, in both forms, repaired it. `booking_app` could not do this to the worker's user. No promise is broken, because nothing is written at all.
 - **Attack:** Somebody who once gets the server's database password stores such a setting and leaves. Changing the password and restarting everything does not help, and nothing says where to look.
 - **Suggested fix:** Let the setup reset the stored settings of both users each time, for the role and for the role in this database.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-30, nineteenth audit, on `9b7f190`, fixed as reported. `src/migrate.ts` now runs `ALTER ROLE x RESET ALL` and `ALTER ROLE x IN DATABASE <db> RESET ALL` for both users on every setup. After `booking_app` stored `default_transaction_read_only = on`, or an empty `search_path` (for the role and for the role in this database), one more `src/setup.ts` (exit 0) cleared the settings, and the server then started and booked normally (201). A session opened before the setup keeps its own setting until it ends, but a fresh login is clean.
+  - Outside the reported vector, and all needing `booking_app`'s own credentials (SEC-020), the setup still leaves some things a user stored: a per-database setting in another database such as `postgres` (the setup resets only the target database; harmless while the server connects only to `booking`), `ALTER DEFAULT PRIVILEGES ... TO PUBLIC`, `GRANT SELECT ON bookings TO PUBLIC`, large objects, an orphaned `PREPARE TRANSACTION` (which blocks vacuum until it is resolved), and `ALTER ROLE booking_app PASSWORD NULL`. None break a promise today; the builder may want the setup, or an owner with fewer rights, to cover them.
 
 ### SEC-045: in a flood the server loses its database connections and cannot open new ones
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open (fixed in `ff1b4b4`, not yet re-tested)
+- **Status:** fixed
 - **Location:** `src/db.ts`, `createPool`
 - **Evidence:** With 800 connections joining a line, the server had only 1 database connection open, and 43 to 46 people got a place (3 runs). In a throwaway copy that opened all connections before listening and never closed idle ones, 18 stayed open and 310 to 332 people got a place (2 runs). With 300
   connections it happened in some runs only: 47 to 71 places instead of about 490. Probably opening a connection takes longer than its limit of 500 ms while Node is busy with requests. That is not proven.
 - **Attack:** One client opens 800 connections and joins a line again and again. The server then does a small part of the work that its database could do, for everybody.
 - **Suggested fix:** Open the connections before the server listens, and keep them (`idleTimeoutMillis: 0`). Give opening a connection a longer limit than waiting for a free one.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-30, nineteenth audit, on `9b7f190`, fixed by `ImpatientPool` and `keepOpen`. With 800 connections joining, the server now kept all 19 database connections open (was 1) and seated 148 people in the window (was 43 to 46 before, and only 4 to 9 with 2 to 3 open on the previous commit). Stressing the pool class directly (60 workers, random holders, a 150 ms wait, a 400 ms open): no connection was handed to two requests, the live `waiting` count never went negative, nothing leaked (idle returned to full afterwards), and nobody waited past about 166 ms. Cutting half the connections every 300 ms, a database restart under load, a database silent for 6 s (requests then failed fast with `Busy` in about 500 ms), and `keepOpen` reopening every pool within about 1.8 s after all connections were cut: all recovered. A server started with no database listened in under a second and served newcomers once the database came back.
 
 ### SEC-046: one ticket with a huge number shuts the booking door for ever
 
 - **Severity:** Medium today (High once deployed, Critical if the example `QUEUE_SECRET` is kept)
-- **Status:** open (fixed in `304d69f`, not yet re-tested)
+- **Status:** fixed (the forged-ticket vector; see the note on the database write)
 - **Location:** `src/waiting-room.ts` lines 60 to 61 (`this.#last = Math.max(this.#last, mine ?? 0)`) and 103 to 111 (`#read`), `migrations/0015-waiting-room.sql` (the `only_upwards` trigger), `compose.yaml` line 69
 - **Evidence:** The number on a ticket is believed as soon as its signature fits, and it raises the last number given out, with no upper check but the 15 digits the regex allows. Against my own server I sent one ticket signed with the public `local-only-queue-secret` for the number 999,999,999,999,999. At once `given` jumped to that number and `reserved` just past it (`{ door: 109, given: 999999999999999, reserved: 1000000000000099 }`), and every newcomer heard `queued` with about 10^15 people ahead. The saved numbers only go up and survive a restart, even with a new secret (`given: 1000000000000100` after it). The same wedge is reachable by a `booking_app` database write (its only right on the table): after `UPDATE waiting_room SET given = 9007199254740991, reserved = 9007199254740991` and a restart, every newcomer got 503 `busy` for ever, because the door can never reach `reserved`, while `/health` still said ok. The only way out I found needs the owner (not `booking_app`): raising `door` to the last real number lets the waiting people straight through.
 - **Attack:** Somebody who knows the queue secret, which is public in this repository, sends one booking request with a ticket for a number like 10^15. From then on every buyer is told they are 10^15 places back, a restart does not help because the numbers only rise, and only a hand change to the database by the owner can reopen the door.
 - **Suggested fix:** Do not believe a number far above this server's own. A real second server (Gate 5) is only a bounded distance ahead, so cap the jump at, say, one reserve-worth above `reserved` rather than at `reserved` itself (a hard cap at `reserved` broke the cross-server test). Reject a ticket whose number is further ahead. Give the secret a real random value from outside the repository, with the example rejected (SEC-019, SEC-020). Write down how the owner reopens the door, since `booking_app` cannot.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-30, nineteenth audit, on `9b7f190`, the forged-ticket vector fixed by `304d69f`: a number above this server's own last one counts as no ticket. Against the real server, a ticket signed with the public secret for 900,000,000,000,000 counted as none: the asker got an ordinary new number, the saved numbers stayed small (`reserved` 100), and the next newcomer heard `queued` with 0 ahead. In the room's own clock, 10^15 is refused while numbers up to the last given out are believed, so a real ticket still works, and a renewed `busy` ticket keeps its place but still ends at the hour (3,600 s), not beyond. 0022 now documents, and I confirmed, the owner's way back for the other vector: `booking_app` writing the maximum number still wedges a running server into `busy` (it has `UPDATE` on the row, SEC-020), but stopping the server, resetting the three numbers as the owner, and starting with a fresh `QUEUE_SECRET` reopened the door at once, newcomers got in, and tickets signed with the old secret counted as none. That vector needs the database password and a hand repair, so it stays an operational risk, not an open code defect.
 
 ### SEC-047: the queued answer tells an outsider how long the line is
 
 - **Severity:** Low (Low once deployed)
-- **Status:** open
+- **Status:** accepted
 - **Location:** `src/waiting-room.ts` lines 113 to 116 (`#wait`), `src/routes/bookings.ts` lines 44 to 49 and 90
 - **Evidence:** A `202` answer carries `ahead`, the number of people in front of the asker. The first person in a fresh line sees `ahead: 0`; after a short flood a newcomer saw `ahead: 34913`. So anyone who sends one booking request learns, to the person, how many are waiting for a berth at that moment, which tracks how many buyers are in the rush. No name or booking is exposed, and the ticket itself says nothing (only a number and a time).
 - **Attack:** A competitor or scalper polls the booking endpoint once and reads `ahead` to measure how many people are chasing berths right now. They learn the size of the rush without booking anything.
 - **Suggested fix:** Decide whether the queue length is meant to be public. If not, round `ahead` heavily or drop it and keep only `askAgainInSeconds`.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-30, nineteenth audit, on `9b7f190`: accepted as a deliberate choice. 0022 ("Known limits") states that `ahead` is public on purpose, so a buyer can see how long the wait is; it also tells anyone who sends one request how many are in line. The ticket carries only a number and a time, and no answer carries anyone else's name or booking, so nothing personal is exposed. Recorded as accepted with that reason.
 
 <!-- Format for each finding:
 
