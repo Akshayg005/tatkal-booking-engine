@@ -11,6 +11,7 @@ const TURN = 60; // Seconds for which a turn stays open after it has come.
 const OLDEST_TICKET = 3_600; // Seconds. Otherwise a door that keeps stopping would keep a turn open for ever.
 const LONGEST_PAUSE = 30; // Seconds until somebody asks again, however long the line is. The train may be full by then.
 const SAVE_EVERY = 1_000; // Milliseconds.
+const SPEED_WHILE_BUSY = 0.1; // Of the usual speed. Not 0, or whoever keeps the sales busy could shut out everybody else (SEC-049).
 export const TICKET = 'queue-ticket'; // The header, in requests and in answers.
 
 /** What is saved: how far the door is, the last number given out, the highest one that may be given out before the next save, and for how many seconds the door has been open so far. */
@@ -24,7 +25,7 @@ type Ticket = { inTurn: true } | { inTurn: false; number: number };
 interface Surroundings extends QueueOptions {
   load: () => Promise<Numbers>;
   save: (numbers: Numbers) => Promise<unknown>;
-  /** True while those who were let in cannot be served quickly. Then the door stops. */
+  /** True while those who were let in cannot be served quickly. Then time in here runs slower: the door, and the turns too. */
   isBusy: () => boolean;
   tell?: (problem: unknown) => void; // Called when saving begins to fail, and without a problem when it works again.
   now?: () => number;
@@ -78,7 +79,7 @@ export class WaitingRoom {
   #skip = { after: 0, to: 0 }; // Numbers that the server before this one reserved, and hardly gave to anybody: from the first (not included) to the second.
   readonly #empty = new EmptyNumbers();
   #credit = 1; // How many people the door may let in right now.
-  #doors: number[] = []; // Where the door was at the end of each of the last seconds in which it was open.
+  #doors: number[] = []; // Where the door was at the end of each of the last seconds in which it was open. While the sales are busy, these take ten times as long.
   #opened = 0; // Milliseconds since the last of these.
   #openSeconds = 0; // How many of these seconds there have been, also before the last start.
   #ticked: number;
@@ -106,7 +107,7 @@ export class WaitingRoom {
     const mine = this.#read(key, ticket);
     if (mine && ticket !== undefined) return mine.inTurn ? { turn: true, ticket } : this.#wait(mine.number, ticket);
     if (this.#last >= this.#reserved) throw new Busy(); // Also until the saved numbers are read, because both are 0 then, and no ticket counts.
-    const straightIn = this.#door === this.#last && this.#credit >= 1 && this.#isOpen();
+    const straightIn = this.#door === this.#last && this.#credit >= 1 && !this.#away && !this.#around.isBusy();
     this.#last += 1;
     this.#used += 1;
     if (!this.#away && this.#reserved - this.#last < this.#reserveFor(0) / 2) void this.#save();
@@ -146,10 +147,12 @@ export class WaitingRoom {
     const now = this.#now();
     const passed = Math.min(Math.max(now - this.#ticked, 0), 1_000); // Neither a program that was stuck nor a clock that is set lets a crowd in at once.
     this.#ticked = now;
-    if (this.#isOpen()) {
+    if (this.#ready && !this.#away) {
       const { perSecond } = this.#around;
-      this.#jump();
-      this.#credit += perSecond * passed / 1000;
+      const isBusy = this.#around.isBusy();
+      const open = isBusy ? passed * SPEED_WHILE_BUSY : passed;
+      if (!isBusy) this.#jump(); // Whoever has one of these numbers after all comes in at once.
+      this.#credit += perSecond * open / 1000;
       while (this.#credit >= 1 && this.#door < this.#last) {
         this.#door += 1;
         if (!this.#empty.has(this.#door)) this.#credit -= 1;
@@ -159,7 +162,7 @@ export class WaitingRoom {
         // Nobody waits, so nobody would stand behind the numbers that this leaves out. After a crash, a large reserve would.
         if (this.#reserved - this.#last > 4 * perSecond) this.#door = this.#last = this.#reserved - this.#reserveFor(0);
       }
-      this.#opened += passed;
+      this.#opened += open;
       for (; this.#opened >= 1_000; this.#opened -= 1_000) {
         this.#doors = [...this.#doors, this.#door].slice(-TURN - 1);
         this.#openSeconds += 1;
@@ -177,10 +180,6 @@ export class WaitingRoom {
   /** Leaves out the numbers that nobody has, as soon as nobody known is waiting in front of them. */
   #jump(): void {
     if (this.#door >= this.#skip.after) this.#door = Math.max(this.#door, this.#skip.to);
-  }
-
-  #isOpen(): boolean {
-    return this.#ready && !this.#away && !this.#around.isBusy();
   }
 
   #sign(kind: 'queue' | 'turn', count: number, key: string, seconds: number): string {

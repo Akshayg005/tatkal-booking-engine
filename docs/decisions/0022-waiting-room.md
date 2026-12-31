@@ -1,6 +1,6 @@
 # 0022: In the rush, a waiting room lets people in by number
 
-- **Date:** 2026-12-29
+- **Date:** 2026-12-29, changed on 2026-12-31 (the door goes on slowly while the sales are busy)
 - **Gate:** 4
 - **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
 
@@ -27,7 +27,7 @@ What happens to `POST /bookings`, in this order:
 2. **Your turn?** Every request gets the next number. A door number rises at a fixed rate, but never beyond the last number given out. When nobody waits, everybody walks straight
    in, up to a tenth of a second's worth of people at once. `202` with the status `queued` tells the others how many are ahead, when to ask again, and gives them a ticket.
 3. **Asking again** is the same request, with the same key and the ticket in the header `queue-ticket`. If the door number has reached it, the request goes on.
-4. **Too many of those let in are still busy?** Then the answer is `503` with `busy` and `retry-after`, and the ticket stays good. The door stops while this lasts.
+4. **Too many of those let in are still busy?** Then the answer is `503` with `busy` and `retry-after`, and the ticket stays good. The door goes on at a tenth of its speed while this lasts.
    Somebody new hears `queued` meanwhile, not `busy`.
 
 **Every answer carries the ticket,** in the header `queue-ticket`, from the moment a request has a number: also `201`, `409`, `422`, `500` and `503`, and also for somebody who walked straight in. Otherwise whoever
@@ -69,7 +69,7 @@ walks straight in and then hears `busy` would come back without a number, and en
   restored numbers. Their owners get a new number at the end and lose their place, but nobody waits for ever.
 - **The unused reserve is skipped** after a start. The server cannot know which of these numbers were given out in the last second before it stopped, so somebody new gets a number behind all of them. But
   when the door reaches the last number that is known to be given out, it jumps over the rest. Otherwise a rest of 1,000 would keep the first buyer waiting for ten seconds although nobody is there. Those who did
-  come in that last second may then all go on at once. If that is too many, the door stops, and they hear `busy` and keep their turn. If nobody known is waiting, the jump happens while the server starts, so
+  come in that last second may then all go on at once. If that is too many, they hear `busy` and keep their turn. If nobody known is waiting, the jump happens while the server starts, so
   the first buyer never hears `queued` for nothing.
 - **Empty numbers cost no time.** A popular train is full within seconds, and tens of thousands have a number by then. They hear "sold out" the next time they ask, and leave. If the door walked past their numbers at its
   usual speed, everybody behind them would wait for minutes behind nobody. So whoever hears `sold_out` from memory and shows a good ticket empties the number on it, and the door skips it without using up its speed.
@@ -82,9 +82,9 @@ walks straight in and then hears `busy` would come back without a number, and en
 - **Skipped numbers are nobody,** so they do not count in `ahead` and `askAgainInSeconds`. Otherwise the first new buyer after a crash would stay away far longer than the real line takes, and people who came later would get in first.
 - **The reserve shrinks when it is quiet.** The saved numbers cannot go down, so the server's own numbers go up instead: when nobody waits and the reserve is more than four seconds' worth, the last number and
   the door move up together until one second's worth is left. While people wait it cannot shrink, because the numbers in between would then stand in their line.
-- **Whoever hears `busy` keeps their turn.** Joining a waitlist does not stop the door, so without this, somebody could hear `busy` for a minute, lose the turn and start again at the end, through no
+- **Whoever hears `busy` keeps their turn.** Joining a waitlist does not slow the door down, so without this, somebody could hear `busy` for a minute, lose the turn and start again at the end, through no
   fault of their own. So a `busy` answer in somebody's turn carries a ticket of another kind: a **renewed turn**. It is good for 60 more open seconds, and has the time of the first ticket, so it still ends after an hour. It is given
-  only with `busy`, or a turn could be kept open by asking again and again. If many keep trying, their searches for a berth fill the connections for sales, and that stops the door. "Busy" from the look before the door (0023) keeps a turn in the same way.
+  only with `busy`, or a turn could be kept open by asking again and again. If many keep trying, their searches for a berth fill the connections for sales, and that slows the door down. "Busy" from the look before the door (0023) keeps a turn in the same way.
   - **It counts open seconds, and not numbers.** The server counts the seconds in which its door was open, and saves that count with its numbers. A renewed turn says at which open second it was given. It is signed as a kind of its own, so it can never pass for
     a number in line, or a number for it. When it is over, it counts as no ticket.
   - **Not a number, as in the first versions.** They gave the renewed ticket the number at which the door was. But a number says when only as long as the door moves, and it can mean somebody. So the turn was lost when nobody new came
@@ -94,7 +94,12 @@ walks straight in and then hears `busy` would come back without a number, and en
     does not know how long ago the door passed a number. In invented time, a turn of 60 seconds was good for 63 seconds with one crash, 94 with two and 112 with five. The hour ends both.
 - **The saved numbers only go up.** `booking_app` has no right to lower them or to remove them.
 - **A database connection of its own** saves the numbers, with a limit of half a second. So a save that hangs cannot make `/health` fail, and a slow `/health` cannot use up the reserve.
-- **What stops the door:** as many sales waiting for a connection as there are connections for sales. People who join a waitlist do not stop it: one slow line would then stop the sales of all trains.
+- **What slows the door down:** as many sales waiting for a connection as there are connections for sales. Then it goes on at a tenth of its speed, and nobody walks straight in. People who join a waitlist do not count: one slow line would then slow down the sales of all trains.
+  - **Why it does not stop,** as it did at first: whoever keeps the sales busy could then shut out everybody else for up to an hour (SEC-049). One key alone can no longer do that (0023), but many keys can.
+  - **What it costs:** when too much is going on already, up to a tenth more comes in. Nobody waits longer than half a second for a connection, and at most 50 people wait. Whoever does not fit in hears `busy` and keeps their turn. What it does to the target of 0.5 seconds has not been measured yet.
+  - **Time counts for as much as the door moves.** A second in which the door is slow counts as a tenth of an open second. So a turn lasts longer while the sales are busy, up to ten minutes instead of the
+    full hour as before. Only whoever hears `busy` can renew it until the hour ends.
+  - **After a crash, the jump over numbers that nobody has waits** until the sales are not busy. Those who came in the last second before the crash may have some of these numbers, and would all come at once.
   If too many of them come, they hear `busy` and keep their ticket.
 
 ### If the numbers are ever wrong
@@ -118,6 +123,8 @@ The line begins anew (tried with the whole system on 2026-12-30). Everybody who 
 - **Two crashes within one line:** the second start no longer knows which numbers the first one skipped. They count as people then, and the door needs time to walk past them: a second for every `QUEUE_PER_SECOND` of them.
 - **One client can take tens of thousands of numbers** and never use them (SEC-048). Every request with a new key gets one, and the server cannot tell one client from another. In a test, about 35,000 numbers taken in 16 seconds put 6 minutes between the next
   person and the door, for every train. A restart does not help, because the numbers are saved. This needs a limit for each client (Gate 6). Checking that the train exists before giving out a number would stop nobody who names a real one. A line for each train run would keep the harm to one train.
+- **One client with many keys can still keep the sales busy** (SEC-049, SEC-018). Turns can be collected: in a test, 2,990 of them, gathered in half a minute, were used at one moment. 509 were served, and 2,481 heard `busy`. While somebody does that, the door moves at a tenth of its speed, and everybody waits
+  up to ten times as long. This too needs a limit for each client (Gate 6).
 - **People who never come back** still use up their turn. Selling the berths takes little longer through that: at 100 people a second, all 576 berths were held after 6.4 seconds if everybody comes back, after 11.7 seconds if half of them
   are gone, and after 57 seconds if 90% are gone. These numbers come from a simulation in invented time, in which a sale costs nothing.
   **The wait in line is another matter,** because they hold up everybody behind them. In a model with a door of 200 and 90% of 100,000 people gone, half of the buyers for a quiet train waited for about 4 minutes, and with 10% gone for 1.5. Letting the door run faster when few turn up would help, but see below.

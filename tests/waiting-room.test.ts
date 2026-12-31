@@ -119,30 +119,54 @@ test('the minute starts when the turn comes, not when the number was given out',
   assert.equal((await ask(room, nth(crowd, 1_150))).turn, true);
 });
 
-test('the door stops while the sales are busy, for longer than a minute too, and nobody loses their turn or their place', async () => {
+test('SEC-049: while the sales are busy, the door goes on at a tenth of its speed, and a turn lasts for that much longer', async () => {
   const { room, state, pass } = await open();
-  const crowd = await join(room, 100);
+  const crowd = await join(room, 1_000);
   await pass(2);
   const { door } = room.numbers();
   state.busy = true;
   await pass(300);
-  assert.equal(room.numbers().door, door);
+  const slow = room.numbers().door;
+  assert.ok(Math.abs(slow - door - 30 * PER_SECOND) <= 1, `the door went from ${door} to ${slow} in 300 seconds`);
   const newcomer = await ask(room, person());
-  assert.ok(!newcomer.turn && newcomer.ahead === 100 - door, 'somebody new gets a place in line, also now');
+  assert.ok(!newcomer.turn && newcomer.ahead === 1_000 - slow, 'somebody new gets a place in line, also now');
+  assert.equal((await ask(room, nth(crowd, 10))).turn, true, 'only 32 of the 60 seconds have counted');
+  await pass(320);
+  assert.equal((await ask(room, nth(crowd, 10))).turn, false, 'the turn does not stay open for as long as the sales are busy');
+  const before = room.numbers().door;
   state.busy = false;
-  assert.equal((await ask(room, nth(crowd, 10))).turn, true, 'this turn had come before the door stopped');
   await pass(1);
-  assert.equal(room.numbers().door, door + PER_SECOND, 'the stop must not add up to a large group either');
+  assert.ok(Math.abs(room.numbers().door - before - PER_SECOND) <= 1, 'the slow time must not add up to a large group');
 });
 
-test('while the door is stopped, nobody walks straight in, although nobody waits', async () => {
+test('while the sales are busy, the door does not jump over the numbers from the last second before a crash', async () => {
+  const { room, state, pass } = await open({ door: 5, given: 10, reserved: 100, openSeconds: 0 });
+  await join(room, 50);
+  state.busy = true;
+  await pass(10);
+  assert.ok(room.numbers().door > 10 && room.numbers().door <= 20, `the door is at ${room.numbers().door}`);
+  state.busy = false;
+  await pass(0.1);
+  assert.ok(room.numbers().door >= 100);
+});
+
+test('while the sales are busy, nobody walks straight in, although nobody waits', async () => {
   const { room, state, pass } = await open();
   await pass(5);
   state.busy = true;
   assert.equal((await ask(room, person())).turn, false);
 });
 
-test('a door that keeps stopping does not keep a turn open for ever', async () => {
+test('while the numbers cannot be saved, nobody walks straight in either', async () => {
+  const { room, state, pass } = await open();
+  await pass(5);
+  state.away = true;
+  assert.equal((await ask(room, person())).turn, true, 'nobody has noticed yet');
+  await pass(1.1);
+  assert.equal((await ask(room, person())).turn, false);
+});
+
+test('sales that are always busy do not keep a turn open for ever', async () => {
   const { room, state, pass, moveClock } = await open();
   const crowd = await join(room, 100);
   await pass(2);
@@ -347,7 +371,7 @@ test('a turn renewed with "busy" lasts for 60 open seconds, whatever the pause b
   }
 });
 
-test('seconds in which the door is stopped do not count for a renewed turn either, but the hour does', async () => {
+test('seconds in which the sales are busy count for a tenth for a renewed turn too, but the hour goes on as ever', async () => {
   const { room, state, pass, moveClock } = await open();
   const [who = person()] = await join(room, 1);
   const renewed = room.renew(who.key, who.ticket ?? '');

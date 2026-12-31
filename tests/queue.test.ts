@@ -108,7 +108,7 @@ test('a request that is wrong is refused at once, and takes no number', async (t
   assert.ok((await buy()).json<Queued>().ahead <= before + 1);
 });
 
-test('somebody whose turn has come hears "busy" while no connection is free, the door stops, and the ticket stays good', { timeout: 20_000 }, async (t) => {
+test('somebody whose turn has come hears "busy" while no connection is free, nobody walks straight in, and the ticket stays good', { timeout: 20_000 }, async (t) => {
   const { buy, wait, crowd, pools } = await setUp(t);
   await crowd(5);
   const key = randomUUID();
@@ -119,7 +119,7 @@ test('somebody whose turn has come hears "busy" while no connection is free, the
   try {
     const waiting = Array.from({ length: pools.sales.options.max }, () => pools.sales.connect().then((client) => client.release(), () => undefined));
     const newcomer = await buy();
-    assert.ok(isQueued(newcomer), 'nobody waits, but the door has stopped, so somebody new gets a ticket and not "busy"');
+    assert.ok(isQueued(newcomer), 'nobody waits, but nobody walks straight in either, so somebody new gets a ticket and not "busy"');
     const refused = await buy(key, ticket);
     assert.deepEqual([refused.statusCode, refused.json<{ error: string }>().error], [503, 'busy']);
     await Promise.all(waiting);
