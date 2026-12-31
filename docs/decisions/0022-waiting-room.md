@@ -90,8 +90,8 @@ walks straight in and then hears `busy` would come back without a number, and en
   - **Not a number, as in the first versions.** They gave the renewed ticket the number at which the door was. But a number says when only as long as the door moves, and it can mean somebody. So the turn was lost when nobody new came
     for a minute, when a second crash put the door back, and when the person at whose number the door had stopped left the line. Each repair led to the next gap. Now nothing that happens in line can touch a renewed turn.
   - **After a crash,** the saved count is about a second behind the renewed turns that were given out, or a little more if a save was slow. That makes a turn a little longer, never shorter. The count is saved within about a second of each renewal, and otherwise only together
-    with the numbers, because a quiet server should not write once a second for ever. So after a quiet time and a crash, a renewed turn that was over may be good for one more minute. The same holds for every other turn: a server that has just started does not know how long ago
-    the door passed a number. The hour ends both.
+    with the numbers, because a quiet server should not write once a second for ever. So every crash after a quiet time makes a renewed turn longer, by the time since the last save. The same holds for every other turn: a server that has just started
+    does not know how long ago the door passed a number. In invented time, a turn of 60 seconds was good for 63 seconds with one crash, 94 with two and 112 with five. The hour ends both.
 - **The saved numbers only go up.** `booking_app` has no right to lower them or to remove them.
 - **A database connection of its own** saves the numbers, with a limit of half a second. So a save that hangs cannot make `/health` fail, and a slow `/health` cannot use up the reserve.
 - **What stops the door:** as many sales waiting for a connection as there are connections for sales. People who join a waitlist do not stop it: one slow line would then stop the sales of all trains.
@@ -116,6 +116,8 @@ The line begins anew (tried with the whole system on 2026-12-30). Everybody who 
 - **After a crash in a sudden crowd,** everybody from the last second may come in at once and without an order among themselves. In one attack, that was about 2,100 of 3,000 people. All of them were served,
   the last one 47 seconds after the start, and many heard `busy` in between. That is the price of not saving every single number.
 - **Two crashes within one line:** the second start no longer knows which numbers the first one skipped. They count as people then, and the door needs time to walk past them: a second for every `QUEUE_PER_SECOND` of them.
+- **One client can take tens of thousands of numbers** and never use them (SEC-048). Every request with a new key gets one, and the server cannot tell one client from another. In a test, about 35,000 numbers taken in 16 seconds put 6 minutes between the next
+  person and the door, for every train. A restart does not help, because the numbers are saved. This needs a limit for each client (Gate 6). Checking that the train exists before giving out a number would stop nobody who names a real one. A line for each train run would keep the harm to one train.
 - **People who never come back** still use up their turn. Selling the berths takes little longer through that: at 100 people a second, all 576 berths were held after 6.4 seconds if everybody comes back, after 11.7 seconds if half of them
   are gone, and after 57 seconds if 90% are gone. These numbers come from a simulation in invented time, in which a sale costs nothing.
   **The wait in line is another matter,** because they hold up everybody behind them. In a model with a door of 200 and 90% of 100,000 people gone, half of the buyers for a quiet train waited for about 4 minutes, and with 10% gone for 1.5. Letting the door run faster when few turn up would help, but see below.

@@ -134,6 +134,20 @@ test('sixty people who wait for their turn to join a line keep nobody from readi
   });
 });
 
+test('a cancellation that waits too long for its turn is "busy", and nothing was cancelled', { timeout: 10_000 }, async (t) => {
+  const { app, train, buy } = await setUp(t);
+  const { id } = (await buy()).json<Booking>();
+  const refused = await asOwner(async (slow) => {
+    await slow.query('BEGIN');
+    await slow.query("SELECT take_turn((SELECT id FROM runs WHERE train_number = $1), 'SL')", [train]);
+    const answer = await app.inject({ method: 'POST', url: `/bookings/${id}/cancel` });
+    await slow.query('ROLLBACK');
+    return answer;
+  });
+  assert.deepEqual([refused.statusCode, refused.json<{ error: string }>().error], [503, 'busy']);
+  assert.equal((await app.inject({ method: 'GET', url: `/bookings/${id}` })).json<Booking>().status, 'held');
+});
+
 test('a buyer who gets no connection in time hears that they can ask again, and when', async (t) => {
   const { pools, buy } = await setUp(t);
   await whileFull(pools.sales, async () => {

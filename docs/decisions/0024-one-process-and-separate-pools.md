@@ -57,6 +57,10 @@ That is at most 22 connections for one server. PostgreSQL allows 100, and the wo
   flood, only the pools with a limit of 2 seconds got theirs back. Now a request gives up, but the connection is still opened, and the next request gets it.
   The price: 22 connections that PostgreSQL keeps ready day and night. With 100 allowed, that is enough for three servers and their workers.
 - **When too many are already waiting for a connection,** the answer is `503` with `busy` at once, instead of an error 500 after 2 seconds.
+- **When PostgreSQL ends a statement because it took longer than its limit,** the answer is `busy` too, and not an error 500. That happens mostly to people who wait for their turn to join a blocked line, or to cancel in it: they may wait for
+  2 seconds. Nothing was saved then, and that is certain: PostgreSQL switches the limit off before it saves (tried with a trigger that sleeps past the limit while it saves: the row was there, and no error came). So the same request can be sent again, and
+  a turn in the waiting room is renewed (0022). Joining also keeps its connection, because opening a new one takes longest when the line is blocked.
+  It is different when the server itself stops waiting, half a second later, because PostgreSQL has gone quiet. Then nobody knows whether the booking was saved. That stays an error 500, and a repeat with the same key finds out.
 
 ## Consequence: the search for a free berth
 

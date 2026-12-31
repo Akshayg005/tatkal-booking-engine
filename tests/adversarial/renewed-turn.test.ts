@@ -117,5 +117,5 @@ test('I3: a copy of a request that is held up at the door does not hear "sold ou
   saving.resolve(undefined);
   assert.equal((await one).statusCode, 201);
   const copy = await second;
-  assert.notEqual(copy.statusCode, 409, 'the buyer heard "sold out", and got a berth that they do not know of');
+  assert.ok([201, 202].includes(copy.statusCode), `the buyer got a berth, and heard ${copy.body}`); // The booking, or that they stand in line. Not "sold out".
 });

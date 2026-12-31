@@ -1,5 +1,5 @@
 import type { ClientBase, Pool } from 'pg';
-import { Busy } from './db.ts';
+import { Busy, isTooSlow } from './db.ts';
 
 const RETRY_FOR = 1000; // Milliseconds. No new try starts later than this.
 // A shutdown cuts off whatever takes 5 seconds (SEC-013). So no step starts that could end later: 4.9 seconds, minus the longest time that the limits in db.ts allow it.
@@ -175,13 +175,22 @@ export async function tryToBook(
 
 /** Joins the waitlist. Gives nothing if a berth has become free in the meantime, or if a copy of this request was faster. */
 async function joinLine(pool: Pool, journey: Journey, wanted: NewBooking, key: string): Promise<Booking | undefined> {
-  const { rows } = await pool.query<Row>(`
-    WITH booking AS (
-      -- The database gives out the place in line, and leaves this row out if a berth is free.
-      INSERT INTO bookings (train_number, run_id, class, from_stop, to_stop, passenger_name, idempotency_key, status)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, 'waiting') ON CONFLICT DO NOTHING RETURNING *
-    ) ${DESCRIBE_BOOKING}`, [wanted.train, journey.runId, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName, key]);
-  return rows[0] && withoutGaps(rows[0]);
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  try {
+    const { rows } = await client.query<Row>(`
+      WITH booking AS (
+        -- The database gives out the place in line, and leaves this row out if a berth is free.
+        INSERT INTO bookings (train_number, run_id, class, from_stop, to_stop, passenger_name, idempotency_key, status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'waiting') ON CONFLICT DO NOTHING RETURNING *
+      ) ${DESCRIBE_BOOKING}`, [wanted.train, journey.runId, wanted.class, journey.fromStop, journey.toStop, wanted.passengerName, key]);
+    return rows[0] && withoutGaps(rows[0]);
+  } catch (error) {
+    if (!isTooSlow(error)) broken = error as Error; // Whoever waited too long for their turn leaves the connection as it was (0024).
+    throw error;
+  } finally {
+    client.release(broken);
+  }
 }
 
 async function hasBooking(pool: Pool, key: string): Promise<boolean> {

@@ -127,6 +127,28 @@ test('somebody whose turn has come hears "busy" while no connection is free, the
   assert.equal((await wait(key, ticket)).statusCode, 201);
 });
 
+test('whoever waits too long for their turn to join a blocked line hears "busy" and keeps their place in the room, and it costs no connection', { timeout: 20_000 }, async (t) => {
+  const { wait, pools } = await setUp(t, { perSecond: 100 });
+  const full = await addTrain({ stations: ['A', 'B'], berths: 0 }, DATABASE);
+  const change = { train: full, waitlist: true };
+  let opened = 0;
+  pools.joining.on('connect', () => { opened += 1; });
+  const key = randomUUID();
+  const refused = await asOwner(async (slow) => {
+    await slow.query('BEGIN');
+    await slow.query("SELECT take_turn((SELECT id FROM runs WHERE train_number = $1), 'SL')", [full]);
+    const start = performance.now();
+    const answer = await wait(key, undefined, change);
+    assert.ok(performance.now() - start >= 2_000, 'it did not wait for the turn');
+    await slow.query('ROLLBACK');
+    return answer;
+  }, DATABASE);
+  assert.deepEqual([refused.statusCode, refused.json<{ error: string }>().error], [503, 'busy']);
+  const joined = await wait(key, String(refused.headers['queue-ticket']), change);
+  assert.deepEqual([joined.statusCode, joined.json<Booking>().status], [201, 'waiting']);
+  assert.equal(opened, 1);
+});
+
 test('a server without a database hears nobody out, whether they have a ticket or not, and does not wait for it to start', { timeout: 10_000 }, async (t) => {
   const { crowd } = await setUp(t, { perSecond: 1 });
   const ticket = (await crowd(5)).find(isQueued)?.json<Queued>().ticket;

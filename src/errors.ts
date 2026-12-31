@@ -1,6 +1,6 @@
 import type { Socket } from 'node:net';
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { Busy } from './db.ts';
+import { Busy, isTooSlow } from './db.ts';
 import { TICKET } from './waiting-room.ts';
 
 const INTERNAL_ERROR = JSON.stringify({
@@ -21,8 +21,8 @@ export function addErrorHandling(app: FastifyInstance): void {
       request.log.warn('payment message with a wrong signature');
       return reply.code(401).send({ error: 'wrong_signature', message: 'The signature is missing, wrong or too old.' });
     }
-    if (error instanceof Busy) { // Nothing was done, so the request can be sent again.
-      request.log.info('too busy');
+    if (error instanceof Busy || isTooSlow(error)) { // Nothing was done, so the request can be sent again.
+      request.log.info({ reason: error instanceof Busy ? undefined : 'a statement took longer than its limit' }, 'too busy');
       const ticket = reply.ticketIfBusy?.();
       if (ticket !== undefined) reply.header(TICKET, ticket); // If it was their turn, its minute starts anew, because it was not their fault.
       return reply.code(503).header('retry-after', '1').send({ error: 'busy', message: 'Too many requests at the moment. Please send the same request again in a second, with the same key, and with the newest queue-ticket if you have one.' });
