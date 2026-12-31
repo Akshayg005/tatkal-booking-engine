@@ -80,6 +80,7 @@ export class WaitingRoom {
   #ticked: number;
   #used = 0; // How many numbers were given out since the last save.
   #savedDoor = 0;
+  #renewed = false; // Somebody's turn was renewed since the last open second ended.
   #savedAt = -Infinity;
   #saving: Promise<void> | undefined;
 
@@ -111,19 +112,24 @@ export class WaitingRoom {
     return { turn: true, ticket: fresh };
   }
 
-  /** The ticket for somebody who heard "busy" in their turn: the minute starts anew, but the hour does not. Any other ticket stays as it is. */
+  /**
+   * The ticket for somebody who heard "busy" in their turn: the minute starts anew, but the hour does not. A ticket whose turn has not come stays as it is.
+   * It has the number of the saved door, because after a crash the door is never behind that one, so a turn stays a turn.
+   */
   renew(key: string, ticket: string): string {
     const mine = this.#read(key, ticket);
-    return mine && mine.number <= this.#door ? this.#sign(this.#door, key, mine.seconds) : ticket;
+    if (!mine) return ticket;
+    this.#renewed = true;
+    return this.#sign(Math.max(mine.number, this.#savedDoor), key, mine.seconds);
   }
 
   /**
    * For somebody in line who has just got their final answer without a turn: the door skips their number from now on, and the ticket counts as none.
-   * Only for numbers that this server gave out itself. After a crash, a renewed ticket can have the number of somebody who is still in line.
+   * A number in line is always the ticket's own one, because a renewed ticket never has a number beyond the door.
    */
   leave(key: string, ticket: string | undefined): void {
     const mine = this.#read(key, ticket);
-    if (mine && mine.number > this.#door && mine.number > this.#skip.to) this.#empty.add(mine.number);
+    if (mine && mine.number > this.#door && !(mine.number > this.#skip.after && mine.number <= this.#skip.to)) this.#empty.add(mine.number); // The door jumps over those anyway.
   }
 
   /** Moves the door on, and saves the numbers once a second if they changed. Call it about ten times a second. Never fails. */
@@ -145,7 +151,12 @@ export class WaitingRoom {
         if (this.#reserved - this.#last > 4 * perSecond) this.#door = this.#last = this.#reserved - this.#reserveFor(0);
       }
       this.#opened += passed;
-      for (; this.#opened >= 1_000; this.#opened -= 1_000) this.#doors = [...this.#doors, this.#door].slice(-TURN - 1);
+      for (; this.#opened >= 1_000; this.#opened -= 1_000) {
+        this.#doors = [...this.#doors, this.#door].slice(-TURN - 1);
+        // While nobody waits, the door moves on by a number that nobody has. Otherwise a turn renewed now would look as old as the last one, and be over (0022).
+        if (this.#renewed && this.#door === this.#last && this.#last < this.#reserved) this.#door = this.#last += 1;
+        this.#renewed = false;
+      }
       this.#empty.forget(this.#doorOneTurnAgo()); // Not earlier, or an emptied number would become a turn as soon as the door has passed it.
     }
     const changed = !this.#ready || this.#away || this.#door !== this.#savedDoor || this.#reserved - this.#last < this.#reserveFor(0);

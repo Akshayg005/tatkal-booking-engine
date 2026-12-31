@@ -144,6 +144,7 @@ test('"busy" starts the minute of a turn anew, also for whoever wants to join a 
     const again = await buy(owner, sold.headers['queue-ticket'], change);
     assert.deepEqual([again.statusCode, numberOn(again)], [statusCode, numberOn(sold)]);
   }
+  await sleep(1_200); // The renewed ticket has the number of the saved door, and the door is saved once a second.
   const busy = await whileFull(pools.joining, () => buy(key, first.headers['queue-ticket'], { waitlist: true }));
   assert.equal(busy.statusCode, 503);
   assert.ok(numberOn(busy) >= numberOn(first) + 3, 'the turn must count from now on');

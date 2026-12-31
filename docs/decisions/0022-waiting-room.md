@@ -77,14 +77,21 @@ walks straight in and then hears `busy` would come back without a number, and en
   - An emptied ticket counts as none, also after the door has passed its number. Otherwise somebody could take thousands of numbers, empty them all to speed up the door, and then use them as thousands of open turns.
     Whoever asks again with it gets a new number at the end of the line, unless the answer is "sold out" once more.
   - Empty numbers do not count in `ahead` and `askAgainInSeconds`.
-  - The marks are only in memory. After a restart, the door walks past these numbers at its usual speed. Nobody loses a place through that.
-    Numbers from before the restart cannot be emptied any more either: a ticket that was renewed with `busy` has the number of the door, and after a crash that number may be in line again, in the hands of somebody else.
+  - The marks are only in memory. After a restart, the door walks past these numbers at its usual speed. Nobody loses a place through that. Whoever has not left yet can still empty a number from before the restart.
+  - A renewed ticket (see "Whoever hears `busy`") cannot empty the number of somebody else, because its number is never beyond the door, not even after a crash.
 - **Skipped numbers are nobody,** so they do not count in `ahead` and `askAgainInSeconds`. Otherwise the first new buyer after a crash would stay away far longer than the real line takes, and people who came later would get in first.
 - **The reserve shrinks when it is quiet.** The saved numbers cannot go down, so the server's own numbers go up instead: when nobody waits and the reserve is more than four seconds' worth, the last number and
   the door move up together until one second's worth is left. While people wait it cannot shrink, because the numbers in between would then stand in their line.
 - **Whoever hears `busy` keeps their turn.** Joining a waitlist does not stop the door, so without this, somebody could hear `busy` for a minute, lose the turn and start again at the end, through no
-  fault of their own. So the ticket on a `busy` answer starts the minute anew: it has the number at which the door is now, and the time of the first ticket. So it still ends after an hour, and it is given only
+  fault of their own. So the ticket on a `busy` answer starts the minute anew: it has the number of the saved door, and the time of the first ticket. So it still ends after an hour, and it is given only
   with `busy`, or a turn could be kept open by asking again and again. If many keep trying, their searches for a berth fill the connections for sales, and that stops the door.
+  - **The saved door, not the present one.** They are at most about a second apart, so the new minute may be a second short. In return, a crash cannot take the turn away: the door is never behind its saved number afterwards. With the
+    number of the present door, somebody could stand in line again. In invented time, at 100 a second, that cost 9 seconds after a crowd of 500, and 186 seconds after a crowd of 2,000, if a second crash came within
+    a second after the door had jumped over the unused reserve.
+  - **The door moves on for a renewed turn.** When nobody new comes, the door stands still, and a ticket renewed now would have the same number as one from a minute ago. The first version called it over after 61 seconds, and with 1,000 people
+    who kept hearing `busy`, somebody had up to 989 of them ahead again. So while nobody waits, the door and the last number move up together by one, once in each second in which a turn was renewed. Nobody has that number, and nobody waits
+    longer because of it. The server renews the ticket in advance, for every turn. So after a sale at a quiet time it saves its numbers once more, and then no more.
+  - A time of renewal on the ticket, instead of a number, was the other choice. But only seconds in which the door is open may count, so the server would have to know when it was open, also from before a crash. The number says that already.
 - **The saved numbers only go up.** `booking_app` has no right to lower them or to remove them.
 - **A database connection of its own** saves the numbers, with a limit of half a second. So a save that hangs cannot make `/health` fail, and a slow `/health` cannot use up the reserve.
 - **What stops the door:** as many sales waiting for a connection as there are connections for sales. People who join a waitlist do not stop it: one slow line would then stop the sales of all trains.

@@ -230,6 +230,8 @@ test('after a restart, the first buyer does not wait for numbers that nobody has
 test('after a crash, numbers that nobody has do not count as people', async () => {
   const { room, pass } = await open({ door: 300, given: 350, reserved: 900 });
   const [first, second] = [person(), person()];
+  const { key } = person(); // Came in the last second before the crash, and gives the number up: the door jumps over it anyway.
+  room.leave(key, `500.${signMessage('queue', SECRET, `500.${key}`, 1_800_000_000)}`);
   const answer = await ask(room, first);
   assert.ok(!answer.turn);
   assert.deepEqual([answer.ahead, answer.askAgainInSeconds], [50, 6]);
@@ -296,6 +298,66 @@ test('whoever keeps hearing "busy" keeps their turn, but not for longer than an 
     await pass(30);
   }
   assert.ok(minutes > 58 && minutes < 61, `the turn ended after ${minutes} minutes`);
+});
+
+for (const people of [1, 100]) {
+  test(`${people} people who keep hearing "busy" while nobody new comes keep their turn, although the door has nobody to let in`, async () => {
+    const { room, state, pass } = await open();
+    await pass(70); // A quiet minute, in which the door has not moved either.
+    const crowd = await join(room, people);
+    if (people > 1) await pass(people / PER_SECOND + 1); // One alone walks straight in, and hears "busy" before the door is saved.
+    const before = room.numbers().given;
+    for (let second = 0; second < 150; second += 1) {
+      for (const who of crowd) {
+        const { ticket } = await room.ask(who.key, who.ticket);
+        assert.equal(ticket, who.ticket, `somebody lost their turn after ${second} seconds`);
+        who.ticket = room.renew(who.key, ticket);
+      }
+      await pass(1);
+    }
+    const silent = nth(crowd, 0);
+    const late = await join(room, 1); // Nobody waits, so whoever comes now walks straight in.
+    assert.ok(late[0]?.ticket !== undefined && (await ask(room, nth(late, 0))).turn);
+    assert.ok(room.numbers().given <= before + 160, `${room.numbers().given - before} numbers for 150 seconds, but one a second is enough`);
+    await pass(3);
+    const { saves } = state;
+    await pass(70);
+    assert.equal(state.saves, saves, 'once nobody hears "busy" any more, there is nothing to save');
+    await join(room, 5);
+    await pass(62);
+    assert.notEqual((await room.ask(silent.key, silent.ticket)).ticket, silent.ticket, 'whoever stops asking loses the turn after a minute');
+  });
+}
+
+test('the door does not move on for a renewed turn to a number that is not saved as taken yet', async () => {
+  let now = 1_800_000_000_000;
+  let stuck = false;
+  const store: Numbers = { door: 0, given: 0, reserved: 0 };
+  const room = new WaitingRoom({
+    perSecond: PER_SECOND, secret: SECRET, isBusy: () => false, now: () => now, load: () => Promise.resolve({ ...store }),
+    save: (numbers) => stuck ? new Promise(() => undefined) : Promise.resolve(Object.assign(store, numbers)),
+  });
+  await room.tick();
+  stuck = true; // The save takes long, but has not failed.
+  const crowd = await join(room, store.reserved);
+  for (let i = 0; i < 50; i += 1) {
+    now += 100;
+    void room.tick();
+    for (const who of crowd) room.renew(who.key, who.ticket ?? '');
+  }
+  assert.deepEqual([room.numbers().door, room.numbers().given], [store.reserved, store.reserved]);
+});
+
+test('a turn renewed with "busy" is still a turn after a crash, also if the door had just jumped over numbers that nobody has', async () => {
+  const first = await open({ door: 300, given: 354, reserved: 900 }); // A crash has just left 546 numbers that nobody has.
+  const { key } = person();
+  const ticket = `345.${signMessage('queue', SECRET, `345.${key}`, 1_800_000_000)}`;
+  while (first.room.numbers().door < 900) await first.pass(0.1);
+  assert.ok(first.store.door <= 354, 'this test needs a door that has jumped since the last save');
+  assert.equal((await first.room.ask(key, ticket)).turn, true);
+  const renewed = first.room.renew(key, ticket);
+  const second = await open({ ...first.store });
+  assert.equal((await second.room.ask(key, renewed)).turn, true);
 });
 
 test('no number is given out that is not saved as taken yet, and who gets none hears "busy"', async () => {
@@ -424,7 +486,7 @@ test('emptied numbers in a random crowd: the others get in in their order, none 
   }
 });
 
-test('after a restart, empty numbers only cost time, and nobody loses their place', async () => {
+test('after a restart, numbers that were emptied before only cost time, and nobody loses their place', async () => {
   const before = await open();
   const crowd = await join(before.room, 100);
   for (const who of crowd.slice(20, 90)) before.room.leave(who.key, who.ticket);
@@ -437,7 +499,7 @@ test('after a restart, empty numbers only cost time, and nobody loses their plac
   assert.equal((await ask(after.room, last)).turn, true);
 });
 
-test('after a crash, a ticket renewed with "busy" cannot empty the number of somebody else', async () => {
+test('after a crash, a number from before can be emptied too, but a ticket renewed with "busy" cannot empty the number of somebody else', async () => {
   const before = await open();
   const crowd = await join(before.room, 100);
   await before.pass(1.05);
@@ -447,12 +509,12 @@ test('after a crash, a ticket renewed with "busy" cannot empty the number of som
   assert.ok(door > store.door, 'the door must have moved since the last save');
   const unlucky = nth(crowd, 2);
   const renewed = before.room.renew(unlucky.key, unlucky.ticket ?? '');
-  const other = nth(crowd, door - 1); // Has the very number that is now on the renewed ticket.
-  assert.equal(renewed.split('.')[0], other.ticket?.split('.')[0]);
+  const others = crowd.slice(store.door, 20).map((who) => ({ ...who }));
   const after = await open(store);
   after.room.leave(unlucky.key, renewed);
-  const { ticket } = other;
-  await after.pass(2);
-  assert.equal((await ask(after.room, other)).turn, true);
-  assert.equal(other.ticket, ticket);
+  for (const who of crowd.slice(20, 90)) after.room.leave(who.key, who.ticket);
+  await after.pass(2.5);
+  for (const who of others) assert.equal((await after.room.ask(who.key, who.ticket)).ticket, who.ticket);
+  const last = nth(crowd, 95);
+  assert.ok((await ask(after.room, last)).turn || after.room.numbers().door >= 90, 'the door must have skipped the empty numbers');
 });
