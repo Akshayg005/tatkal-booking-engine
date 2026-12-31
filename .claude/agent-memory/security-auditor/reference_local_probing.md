@@ -79,3 +79,4 @@ metadata:
 - Measure findSoldOut() with every part of the journey sold by itself and with 60 stops, not only with whole journeys sold: 82 ms became more than 1 s (SEC-050).
 - To see what each route does at its time limit: `LOCK TABLE bookings IN ACCESS EXCLUSIVE MODE` in an open transaction of an own database. Look at the log level too, not only at the answer (SEC-051).
 - For the door (SEC-049), measure how long newcomers wait with one key and with many keys. Without a line in front of it, a slow door hides behind a low number of newcomers.
+- Before a probe uses a booking, check that the booking really has an id: with the waiting room the answer may be 202 `queued`. Use the ticket first, or reading, cancelling and lock tests only return 400 and prove nothing.

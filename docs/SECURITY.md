@@ -106,6 +106,12 @@ read SEC-048 again, and added SEC-051.
 - **A small gap, no finding:** those 8 copies heard 500 instead of `busy` or `just_sold`. `hasBooking()` at the end of `book()` runs with the limit of 200 ms for locks, and nobody catches that error (55P03). It needs a lock on the whole table, such as a migration takes. Nothing was saved, and a repeat is safe.
 - **`busy` at the time limit (57014), tried:** with the table locked, a payment, a read and a cancellation heard 503 after 2.0 s, and `/health` stayed ok. The same payment, sent again afterwards, was used and confirmed its booking. Whoever repeats costs one connection for at most 2 s each time, as with the 500 before. What it hides is SEC-051.
 
+Twenty-third audit: 2026-12-31, on `b90f598` to `db4b8e4` (a warning for statements over their limit, `busy` for a lock that takes too long, a random and growing pause in line, longer turns, the load tool), a short one: mostly reading, and one small run with a server and a PostgreSQL container of its own. It re-tested SEC-051 (fixed), read SEC-048 and SEC-049 again, and found nothing new.
+- **55P03 as `busy`, read, not tried:** only the connections for sales have a limit for locks, so only bookings can hear it. It hides nothing, because it is a warning in the log with its code. Repeats cost one connection for at most 0.2 s each, and the ticket is renewed as with every `busy`. The run was meant to try this as well, and reading and cancelling a booking too, but its test request was still in line and did not get that far.
+- **The random pause, read, not tried:** it comes from `Math.random()`, which is not meant for secrets, and is used for nothing else in `src/`. It tells no more than `ahead` does, which is public on purpose (SEC-047).
+- **The load tool and the chaos check, read, not tried:** everything they start, read or remove carries the name `tatkal-rush-<process id>`, and their database has a port of its own on 127.0.0.1. The change in the chaos check is one question to its own database. Two things reach further, and only by reading: `docker stats` lists all containers, of which the tool keeps its own, and `docker ps` puts the names of the other running
+  containers, and the processor model, into the `--json` file. That is older than these commits. Look at the file before publishing it.
+
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -1032,6 +1038,8 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Attack:** One client takes tens of thousands of numbers just before the sale and never uses them. Everybody who comes later, for any train, stands behind them.
 - **Suggested fix:** Limit how many numbers one client can take (needs SEC-015 or sign-in, like SEC-018). Not tried: check that the train and date exist before giving out a number, and a line for each train run, so that at least other trains are not affected.
 - **Re-tested:** 2026-12-31, twenty-second audit, on `793847b`, read, not tried: every request without a good ticket still gets the next number, also a second one with the same key. While the sales are busy the door goes at a tenth of its speed, so the same number of taken places then costs everybody up to ten times as long.
+- **Since `d3d42f0`:** 2026-12-31, twenty-third audit, on `db4b8e4`, read, not tried. The pause for people in line grows with the line, and the server counts every number that nobody has left. So one client that takes 40,000 numbers, which took under ten seconds in an earlier test, also moves the pause of everybody far back from 15 to 45 s up to 20 to 60 s. Whoever is near the front still hears the time until
+  their turn. This is small beside the wait itself, and it is over when the line is short again.
 
 ### SEC-049: one client whose turn has come can keep the door shut for everybody
 
@@ -1054,6 +1062,8 @@ For fixed findings, the location and evidence describe the code as it was before
 
   All 277 newcomers got their berth. So one key no longer slows anybody down, and the door is never shut. With only five newcomers a second, no line formed in front of the slow door. In a rush it would, and the wait could be ten times as long: that was read, not tried. A client with many keys needs the limit from SEC-018.
   Turns collected on purpose were not part of this audit.
+- **Since `d3d42f0`:** 2026-12-31, twenty-third audit, on `db4b8e4`, read, not tried. A turn stays open for 90 open seconds instead of 60. So with a door of 100 a second, one client can have about 9,000 turns open at one moment instead of 6,000, and up to fifteen minutes to use them while the sales are busy. A turn that is renewed with `busy` still ends after an hour. The limits behind the door are the same as before.
+  0022 has the measurement with 5,000 collected turns.
 
 ### SEC-050: on a long train, the search for "sold out" takes longer than its limit, and then nobody hears it from memory
 
@@ -1081,13 +1091,14 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-051: a payment that can never be stored in time leaves only a note in the log, not an error
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/errors.ts` line 24, `isTooSlow` in `src/db.ts`
 - **Evidence:** Since `eaca42f`, a statement that PostgreSQL ends at its limit is answered with `busy`, on every route. The log line for it has level 30, the same as for ordinary crowding. With the bookings locked in a database of its own, a signed payment heard 503 twice, and the log held no error about it: only `too busy (a statement took longer than its limit)`. `/health` said ok.
   Before, it was an error of level 50. PostgreSQL uses the same code when somebody cancels a statement by hand.
 - **Attack:** No attack is needed. If one statement is always too slow, because of a lost index or a lock that nobody releases, buyers have paid, their bookings run out, and nothing in the log looks like a failure.
 - **Suggested fix:** Not tried: keep the answer `busy`, but write a warning or an error when a statement reaches its limit, at least for payments.
-- **Re-tested:** not yet. Changed in `bb8d2de`: a statement over its limit is a warning, and for a payment also an error with the number of the payment. The answer stays `busy`
+- **Re-tested:** 2026-12-31, twenty-third audit, on `db4b8e4`, fixed by `bb8d2de`. With the bookings locked, a signed payment heard 503 after 2.0 s, and the log had two lines about it: an error (`a payment could not be stored in time`) with the number of the payment, and a warning with the code 57014 and the route. The same payment, sent again afterwards, confirmed its booking. The lines held no booking id, key, name or secret.
+  - By reading: the error needs a payment message with a good signature, so outsiders cannot cause it. Warnings replace the notes that were written before, one for each refusal, and the few connections with their time limits keep them rare. A payment that finds no free connection still leaves only a note, but then the payments that hold the connections leave errors.
 
 <!-- Format for each finding:
 
