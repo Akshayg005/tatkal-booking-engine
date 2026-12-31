@@ -105,3 +105,29 @@ test('with statistics from before the rush, each step still reads only the rows 
   t.diagnostic(JSON.stringify(reads));
   assert.deepEqual(Object.entries(reads).filter(([, read]) => !(read <= FEW)), []);
 });
+
+test('a freed berth goes to the first in line whose journey fits, without reading the thousands in front who do not fit', async (t) => {
+  const [app, worker] = [openPool(t), openPool(t, 'booking_worker')];
+  for (const statistics of ['old', 'fresh'] as const) { // The last test, because the fresh ones stay.
+    const train = await addTrain({ stations: ['A', 'B', 'C'], berths: 1 }, DATABASE);
+    await hold(app, train, { holdSeconds: 0 });
+    await asOwner(async (owner) => {
+      await owner.query('SET session_replication_role = replica');
+      await owner.query(`
+        INSERT INTO bookings (train_number, run_id, class, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, fare_paise)
+        SELECT r.train_number, r.id, 'SL', b.id, 1, 2, 'paid', gen_random_uuid(), 'confirmed', 15000 FROM runs r JOIN berths b USING (train_number) WHERE r.train_number = $1`, [train]);
+      await owner.query(`
+        INSERT INTO bookings (train_number, run_id, class, from_stop, to_stop, passenger_name, idempotency_key, status, waitlist_number, fare_paise)
+        SELECT r.train_number, r.id, 'SL', 0, CASE WHEN i > ${EACH} THEN 1 ELSE 2 END, CASE WHEN i > ${EACH} THEN 'fits' ELSE 'waits' END, gen_random_uuid(), 'waiting', nextval('waitlist_numbers'), 15000
+        FROM generate_series(1, ${EACH} + 2) i, runs r WHERE r.train_number = $1 ORDER BY i`, [train]); // The first want the whole trip, and nobody can have that.
+      if (statistics === 'fresh') await owner.query('ANALYZE');
+    }, DATABASE);
+    const read = await countReads(worker, () => expireHolds(worker));
+    t.diagnostic(`${statistics} statistics: ${read} rows read, with ${EACH + 2} people in line`);
+    const { rows } = await app.query<{ name: string; status: string; count: number; first: boolean }>(`
+      SELECT passenger_name AS name, status, count(*)::integer, min(waitlist_number) = (SELECT min(waitlist_number) FROM bookings WHERE train_number = $1 AND passenger_name = 'fits') AS first
+      FROM bookings WHERE train_number = $1 AND passenger_name IN ('fits', 'waits') GROUP BY 1, 2 ORDER BY 1, 2`, [train]);
+    assert.deepEqual(rows, [{ name: 'fits', status: 'held', count: 1, first: true }, { name: 'fits', status: 'waiting', count: 1, first: false }, { name: 'waits', status: 'waiting', count: EACH, first: false }]);
+    assert.ok(read <= FEW, `${read} rows read with ${statistics} statistics`);
+  }
+});
