@@ -59,17 +59,23 @@ const DESCRIBE_BOOKING = `
   JOIN stops t ON t.train_number = k.train_number AND t.position = k.to_stop`;
 
 /**
- * The berths b that are free for a whole journey. The values are pieces of SQL. A sale and the memory for "sold out" (0023) share this, so that they cannot disagree.
- * NOT IN makes one list of the taken berths and looks each berth up in it. With NOT EXISTS, PostgreSQL compared every berth with every booking when it had last counted
- * the table before the sale (0024). One NULL in the list would make every berth look taken.
+ * The bookings k that keep a berth on a run. The value is a piece of SQL. A sale and the memory for "sold out" (0023) share this, so that they cannot disagree.
  * The CASE says nothing new. It is the key of the index taken_by_run, from which PostgreSQL knows how many berths are taken on this run (migration 0016).
  */
-export const FREE_BERTHS = (journey: { run: string; train: string; class: string; from: string; to: string }): string => `
+export const TAKEN = (run: string): string => `
+        FROM bookings k
+        WHERE k.run_id = ${run} AND CASE WHEN k.status IN ('held', 'confirmed') THEN k.run_id END = ${run}
+          AND k.status IN ('held', 'confirmed') AND k.berth_id IS NOT NULL`;
+
+/**
+ * The berths b that are free for a whole journey. The values are pieces of SQL.
+ * NOT IN makes one list of the taken berths and looks each berth up in it. With NOT EXISTS, PostgreSQL compared every berth with every booking when it had last counted
+ * the table before the sale (0024). One NULL in the list would make every berth look taken.
+ */
+const FREE_BERTHS = (journey: { run: string; train: string; class: string; from: string; to: string }): string => `
       FROM berths b
       WHERE b.train_number = ${journey.train} AND b.class = ${journey.class} AND b.id NOT IN (
-        SELECT k.berth_id FROM bookings k
-        WHERE k.run_id = ${journey.run} AND CASE WHEN k.status IN ('held', 'confirmed') THEN k.run_id END = ${journey.run}
-          AND k.segments && int4range(${journey.from}, ${journey.to}) AND k.status IN ('held', 'confirmed') AND k.berth_id IS NOT NULL
+        SELECT k.berth_id ${TAKEN(journey.run)} AND k.segments && int4range(${journey.from}, ${journey.to})
       )`;
 
 /**

@@ -6,6 +6,9 @@ const OPENING = 2_500; // Milliseconds until opening a new connection has failed
 /** Too much is going on. The request can be sent again as it is. */
 export class Busy extends Error {}
 
+/** True if PostgreSQL ended a statement because it took longer than its limit. Then nothing of it was saved. */
+export const isTooSlow = (error: unknown): boolean => (error as { code?: string }).code === '57014';
+
 type Callback = (error: Error | undefined, client: PoolClient | undefined, done: (release?: Error | boolean) => void) => void;
 
 /**

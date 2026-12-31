@@ -1,6 +1,6 @@
 # 0023: The server remembers "sold out" in its own memory, and never a free berth
 
-- **Date:** 2026-12-29, changed on 2026-12-30 after the first rush with the waiting room
+- **Date:** 2026-12-29, changed on 2026-12-30 after the first rush with the waiting room, and on 2026-12-31 (one pass for each run)
 - **Gate:** 4
 - **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
 
@@ -42,14 +42,28 @@ is nobody to share the answers with.
 
 ### How the memory stays fresh
 
-- **It begins with a search that found nothing,** made by somebody whose turn it was. From then on, the server watches this journey: once a second it searches by itself, one search for all, and books nothing.
+- **It begins with a search that found nothing,** made by somebody whose turn it was. From then on, the server watches this journey: once a second it searches by itself, one search for each run, and books nothing.
   If this were left to the buyers, the memory would lapse whenever there is a line, because the next buyer for this journey may stand behind thousands.
 - **The answer can change in both directions.** If the search finds a free berth, people go through the door again. The server keeps watching, and may find a second later that the berth is gone.
 - **An answer is good for 2 seconds,** counted from the START of its search, because a berth may become free while the search runs. If a search hangs or fails, the old answer lapses, and people go through the door.
 - **It stops** when nobody has asked about the journey for 40 seconds. The longest pause that the waiting room tells people to make is 30 seconds, and nobody comes back at that very moment. So whoever does as told finds the journey still watched.
 - **At most 200 journeys** are watched. A train with ten stops has 45 in each class. Beyond that, the one that nobody has asked about for the longest time is forgotten, and its buyers go through the door. So nobody can push out a popular
-  journey by asking for many others. Watching all 45 journeys of a full class costs the database about 26 milliseconds each second, and 200 of them about an eighth of a second. (Tried on a train with 576 berths, on a laptop that was doing other work too.)
-  Only searches for trains and stations that exist can find nothing, so made-up ones never get in.
+  journey by asking for many others. A train with 60 stops has 1,770, so there only the 200 that were asked about last are watched. Only searches for trains and stations that exist can find nothing, so made-up ones never get in.
+- **One pass over the bookings of a run answers all its journeys.** The database first merges, for each berth, all parts that are taken, and then compares each journey with that. A sale looks at the bookings once for its one journey. Doing the same here for
+  every journey took more than the limit of a second on a long train on which every part is sold by itself (SEC-050). Both use the same conditions for which bookings keep a berth, and a test compares their answers.
+
+  | Full class of 576 berths | Journeys | A search for each journey | One pass |
+  |---|---|---|---|
+  | 10 stops, whole journeys sold | 200 | 79 ms | 3 ms |
+  | 10 stops, every part sold by itself | 200 | 334 ms | 5 ms |
+  | 60 stops, every part sold by itself (33,984 bookings) | 45 | 460 ms | 18 ms |
+  | the same | 200 | over the limit of 1 s | 18 ms |
+  | 60 stops, half of all parts sold, at random | 200 | not timed | 39 ms |
+
+  (Median of 5 on a laptop, in a database that did nothing else, 2026-12-31. For all 1,770 journeys of 60 stops, both gave the same answers.)
+- **What it may cost at worst.** The runs are searched one after the other, beginning with the one that was asked about last, on one connection. That costs one trip to the database for each: 200 journeys on 200 different full trains took 0.47 seconds of every second. After half a second, no further search begins in this round. A single one is ended by the database after
+  a second. That run then rests for 10 seconds, and comes last when it is tried again. So a slow train costs its own answers: its buyers go through the door. The others can miss a round when it is slow for the first time, and then their buyers go
+  through the door for about a second. If a search fails for any other reason, the round ends, and the next one begins a second later.
 - **Database connections of its own** for the looks and the searches: three. In a rush of 1,700 people a second, the looks are a load of their own, which must not take connections from sales, or from people who read or cancel.
 
 ### What is not remembered

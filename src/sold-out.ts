@@ -1,11 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
-import { FREE_BERTHS, type Journey, type NewBooking } from './bookings.ts';
-import { Busy } from './db.ts';
+import { TAKEN, type Journey, type NewBooking } from './bookings.ts';
+import { Busy, isTooSlow } from './db.ts';
 
 const GOOD_FOR = 2_000; // Milliseconds from the start of the search.
 const WANTED_FOR = 40_000; // Milliseconds after the last question. The waiting room sends people away for 30 seconds at most, and nobody comes back at that very moment.
 export const MOST = 200; // Journeys.
+const TIME_FOR_A_ROUND = 500; // Milliseconds after which no further search begins.
+const REST = 10_000; // Milliseconds until a run whose search was too slow is searched again.
 const LONGEST_WAIT = 500; // Milliseconds until a question about keys must have begun.
 
 type Wanted = Pick<NewBooking, 'train' | 'date' | 'class' | 'from' | 'to'>;
@@ -14,7 +16,7 @@ export type Place = Journey & Pick<Wanted, 'train' | 'class'>;
 interface Watched { place: Place; askedAt: number; searchedAt: number; soldOut: boolean }
 
 interface Surroundings {
-  /** Says for each of them whether no berth is free. */
+  /** Says for each of these whether no berth is free. All of them are on one run. */
   search: (places: Place[]) => Promise<boolean[]>;
   tell?: (problem: unknown) => void; // Called when searching begins to fail, and without a problem when it works again.
   now?: () => number;
@@ -25,6 +27,7 @@ export class SoldOut {
   readonly #around: Surroundings;
   readonly #now: () => number;
   readonly #watched = new Map<string, Watched>(); // Whoever was asked about last comes last.
+  readonly #resting = new Map<number, number>(); // Runs whose last search was too slow, and when they may be searched again.
   #searching = false;
   #failed = false;
 
@@ -63,26 +66,49 @@ export class SoldOut {
     if (this.#watched.size > MOST && oldest !== undefined) this.#watched.delete(oldest);
   }
 
-  /** Searches for all journeys that somebody still wants. Call it about once a second. Never fails. */
+  /** Searches for all journeys that somebody still wants, one run after the other. Call it about once a second. Never fails. */
   async tick(): Promise<void> {
     if (this.#searching) return;
-    const searchedAt = this.#now();
-    for (const [name, { askedAt }] of this.#watched) if (searchedAt - askedAt >= WANTED_FOR) this.#watched.delete(name);
-    const all = [...this.#watched.values()];
-    if (all.length === 0) return;
+    const start = this.#now();
+    for (const [name, { askedAt }] of this.#watched) if (start - askedAt >= WANTED_FOR) this.#watched.delete(name);
+    const runs = new Map<number, Watched[]>();
+    for (const watched of [...this.#watched.values()].reverse()) runs.set(watched.place.runId, [...runs.get(watched.place.runId) ?? [], watched]);
+    for (const runId of this.#resting.keys()) if (!runs.has(runId)) this.#resting.delete(runId);
+    if (runs.size === 0) return;
     this.#searching = true;
     try {
-      const soldOut = await this.#around.search(all.map(({ place }) => place));
-      // What a buyer has found meanwhile is newer. It made an entry of its own, so this does not touch it.
-      for (const [i, watched] of all.entries()) Object.assign(watched, { searchedAt, soldOut: soldOut[i] === true });
-      if (this.#failed) this.#around.tell?.(undefined);
-      this.#failed = false;
+      await this.#searchAll(runs, start);
+      if (this.#failed && this.#resting.size === 0) this.#around.tell?.(undefined);
+      this.#failed = this.#resting.size > 0;
     } catch (error) { // The old answers lapse by themselves.
-      if (!this.#failed) this.#around.tell?.(error);
-      this.#failed = true;
+      this.#tell(error);
     } finally {
       this.#searching = false;
     }
+  }
+
+  async #searchAll(runs: Map<number, Watched[]>, start: number): Promise<void> {
+    const wasSlow = (runId: number) => Number(this.#resting.has(runId));
+    for (const [runId, journeys] of [...runs].sort(([a], [b]) => wasSlow(a) - wasSlow(b))) {
+      if (start < (this.#resting.get(runId) ?? start)) continue;
+      const searchedAt = this.#now();
+      if (searchedAt - start >= TIME_FOR_A_ROUND) return;
+      try {
+        const soldOut = await this.#around.search(journeys.map(({ place }) => place));
+        // What a buyer has found meanwhile is newer. It made an entry of its own, so this does not touch it.
+        for (const [i, watched] of journeys.entries()) Object.assign(watched, { searchedAt, soldOut: soldOut[i] === true });
+        this.#resting.delete(runId);
+      } catch (error) {
+        if (!isTooSlow(error)) throw error;
+        this.#tell(error);
+        this.#resting.set(runId, this.#now() + REST);
+      }
+    }
+  }
+
+  #tell(error: unknown): void {
+    if (!this.#failed) this.#around.tell?.(error);
+    this.#failed = true;
   }
 }
 
@@ -97,7 +123,7 @@ export function openSoldOut(app: FastifyInstance, pool: Pool): SoldOut {
     search: (places) => findSoldOut(pool, places),
     tell: (problem) => {
       if (problem === undefined) app.log.info('the server can search for sold-out journeys again');
-      else app.log.error({ err: problem }, 'the server cannot search for sold-out journeys, so everybody goes through the door');
+      else app.log.error({ err: problem }, 'the server cannot search for sold-out journeys, so some or all buyers go through the door');
     },
   });
   let timer: NodeJS.Timeout | undefined;
@@ -106,13 +132,26 @@ export function openSoldOut(app: FastifyInstance, pool: Pool): SoldOut {
   return memory;
 }
 
-/** Looks for a free berth for each of these, exactly as a sale does, and books nothing. */
+/**
+ * Says for each of these journeys on one run whether a sale would find no berth, and books nothing. It reads the bookings of the run only once, because looking for each
+ * journey by itself takes too long on a long train (SEC-050). Berths with the same parts taken count once. Without MATERIALIZED, PostgreSQL would go through all berths
+ * again for each journey.
+ */
 export async function findSoldOut(pool: Pool, places: Place[]): Promise<boolean[]> {
+  const [first] = places;
+  if (!first) return [];
   const { rows } = await pool.query<{ soldOut: boolean }>(`
-    SELECT NOT EXISTS (SELECT ${FREE_BERTHS({ run: 'w.run', train: 'w.train', class: 'w.class', from: 'w.from_stop', to: 'w.to_stop' })}) AS "soldOut"
-    FROM unnest($1::integer[], $2::text[], $3::text[], $4::integer[], $5::integer[]) WITH ORDINALITY AS w (run, train, class, from_stop, to_stop, n)
+    WITH taken AS (
+      SELECT k.berth_id, range_agg(k.segments) AS parts ${TAKEN('$1')} GROUP BY k.berth_id
+    ), berth AS MATERIALIZED (
+      SELECT DISTINCT b.class, t.parts FROM berths b LEFT JOIN taken t ON t.berth_id = b.id WHERE b.train_number = $2 AND b.class = ANY ($3)
+    )
+    SELECT NOT EXISTS (
+      SELECT FROM berth b WHERE b.class = w.class AND (b.parts IS NULL OR NOT b.parts && int4range(w.from_stop, w.to_stop))
+    ) AS "soldOut"
+    FROM unnest($3::text[], $4::integer[], $5::integer[]) WITH ORDINALITY AS w (class, from_stop, to_stop, n)
     ORDER BY w.n`,
-  [places.map(({ runId }) => runId), places.map(({ train }) => train), places.map((place) => place.class), places.map(({ fromStop }) => fromStop), places.map(({ toStop }) => toStop)]);
+  [first.runId, first.train, places.map((place) => place.class), places.map(({ fromStop }) => fromStop), places.map(({ toStop }) => toStop)]);
   return rows.map(({ soldOut }) => soldOut);
 }
 

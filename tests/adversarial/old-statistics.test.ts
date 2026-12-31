@@ -9,6 +9,7 @@ import { createPool } from '../../src/db.ts';
 import { expireHolds, finishJob, takeJob } from '../../src/jobs.ts';
 import { migrate } from '../../src/migrate.ts';
 import { recordPayment } from '../../src/payments.ts';
+import { findSoldOut } from '../../src/sold-out.ts';
 import { PASSWORDS, appDatabase, withDatabase } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 
@@ -57,13 +58,13 @@ function openPool(t: TestContext, user: keyof typeof PASSWORDS = 'booking_app'):
 }
 
 /** How many entries of any index, and rows without an index, this step read. */
-async function countReads(pool: Pool, step: () => Promise<unknown>): Promise<number> {
+async function countReads(pool: Pool, step: () => Promise<unknown>, tables = ['bookings', 'outbox']): Promise<number> {
   const read = async () => {
     await pool.query('SELECT pg_stat_force_next_flush()');
     return asOwner(async (owner) => {
       const { rows } = await owner.query<{ read: number }>(`
-        SELECT ((SELECT sum(idx_tup_read) FROM pg_stat_user_indexes WHERE relname IN ('bookings', 'outbox'))
-          + (SELECT sum(seq_tup_read) FROM pg_stat_user_tables WHERE relname IN ('bookings', 'outbox')))::integer AS read`);
+        SELECT ((SELECT sum(idx_tup_read) FROM pg_stat_user_indexes WHERE relname = ANY ($1))
+          + (SELECT sum(seq_tup_read) FROM pg_stat_user_tables WHERE relname = ANY ($1)))::integer AS read`, [tables]);
       return rows[0]?.read ?? NaN;
     }, DATABASE);
   };
@@ -104,6 +105,28 @@ test('with statistics from before the rush, each step still reads only the rows 
 
   t.diagnostic(JSON.stringify(reads));
   assert.deepEqual(Object.entries(reads).filter(([, read]) => !(read <= FEW)), []);
+});
+
+test('SEC-050: the search for "sold out" reads the bookings and berths of a long train once, and not once for each journey', async (t) => {
+  const pool = openPool(t);
+  const stations = Array.from({ length: 40 }, (_, i) => String.fromCharCode(65 + Math.floor(i / 26), 65 + i % 26));
+  const train = await addTrain({ stations, berths: 20 }, DATABASE);
+  const runId = await asOwner(async (owner) => {
+    const { rows: [run] } = await owner.query<{ id: number }>('SELECT id FROM runs WHERE train_number = $1', [train]);
+    await owner.query(`
+      INSERT INTO bookings (train_number, run_id, berth_id, from_stop, to_stop, passenger_name, idempotency_key, status, hold_expires_at)
+      SELECT $1, $2, b.id, stop, stop + 1, 'other', gen_random_uuid(), 'held', now() + interval '30 minutes'
+      FROM berths b, generate_series(0, 38) AS stop WHERE b.train_number = $1 AND (b.number, stop) <> (20, 7)`, [train, run?.id]);
+    return run?.id ?? 0;
+  }, DATABASE);
+  const places = stations.flatMap((_, fromStop) => stations.map((_name, toStop) => ({ runId, train, class: 'SL', fromStop, toStop }))).filter(({ fromStop, toStop }) => fromStop < toStop);
+  for (const [table, rows] of [['bookings', 20 * 39 - 1], ['berths', 20]] as const) {
+    let soldOut: boolean[] = [];
+    const read = await countReads(pool, async () => { soldOut = await findSoldOut(pool, places); }, [table]);
+    t.diagnostic(`${read} ${table} read for ${places.length} journeys on a run with ${rows}`);
+    assert.deepEqual(places.filter((_, i) => soldOut[i] === false).map(({ fromStop, toStop }) => [fromStop, toStop]), [[7, 8]]);
+    assert.ok(read <= 2 * rows, `${read} ${table}`);
+  }
 });
 
 test('a freed berth goes to the first in line whose journey fits, without reading the thousands in front who do not fit', async (t) => {

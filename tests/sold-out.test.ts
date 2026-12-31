@@ -18,7 +18,7 @@ const PLACE: Place = { runId: 1, train: '12345', class: 'SL', fromStop: 0, toSto
 /** A memory whose clock only the test moves, and whose searches end when the test says so. */
 function open() {
   let now = 1_000_000;
-  const searches: { places: Place[]; answer: (soldOut: boolean) => Promise<void>; fail: () => Promise<void> }[] = [];
+  const searches: { places: Place[]; answer: (soldOut: boolean) => Promise<void>; fail: (error?: Error) => Promise<void> }[] = [];
   const problems: unknown[] = [];
   const memory = new SoldOut({
     now: () => now,
@@ -27,12 +27,12 @@ function open() {
       searches.push({
         places,
         answer: async (soldOut) => { resolve(places.map(() => soldOut)); await sleep(0); },
-        fail: async () => { reject(new Error('the database is away')); await sleep(0); },
+        fail: async (error = new Error('the database is away')) => { reject(error); await sleep(0); },
       });
     }),
   });
   const last = () => searches.at(-1) ?? assert.fail('nobody has searched');
-  return { memory, searches, problems, last, learn: (startedAt = now, wanted = JOURNEY) => { memory.learn(wanted, PLACE, startedAt); }, now: () => now, pass: (milliseconds: number) => { now += milliseconds; } };
+  return { memory, searches, problems, last, learn: (startedAt = now, wanted = JOURNEY, runId = 1) => { memory.learn(wanted, { ...PLACE, runId }, startedAt); }, now: () => now, pass: (milliseconds: number) => { now += milliseconds; } };
 }
 
 test('"sold out" is remembered for one journey in one class, for two seconds from the start of the search', () => {
@@ -60,7 +60,7 @@ test('the time counts from the start of the search, because a berth may have bec
   assert.equal(memory.has(JOURNEY), false, 'found by a search of the server that was slow');
 });
 
-test('while people ask, the server keeps the answer fresh with one search for all, and it can change in both directions', async () => {
+test('while people ask, the server keeps the answer fresh with one search for everybody, and it can change in both directions', async () => {
   const { memory, learn, pass, searches, last } = open();
   learn();
   for (let second = 1; second <= 20; second += 1) {
@@ -123,6 +123,69 @@ test('an older search never replaces what a newer one has found', async () => {
   await last().answer(false);
   learn(before);
   assert.equal(memory.has(JOURNEY), false);
+});
+
+const TOO_SLOW = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+const onTrain = (runId: number) => ({ ...JOURNEY, train: String(20_000 + runId) });
+
+test('each run is searched by itself, first the one that was asked about last, and after half a second no further search begins', async () => {
+  const { memory, learn, pass, searches, last } = open();
+  for (const runId of [1, 2, 3]) learn(undefined, onTrain(runId), runId);
+  learn(undefined, { ...onTrain(2), to: 'C' }, 2);
+  assert.equal(memory.has(onTrain(1)), true);
+  pass(1_500);
+  void memory.tick();
+  pass(100);
+  await last().answer(true);
+  pass(400);
+  await last().answer(true);
+  assert.deepEqual(searches.map(({ places }) => places.map(({ runId }) => runId)), [[1], [2, 2]]);
+  pass(200);
+  assert.deepEqual([1, 2, 3].map((runId) => memory.has(onTrain(runId))), [true, true, false], 'nobody has searched for run 3');
+  pass(1_300);
+  assert.deepEqual([1, 2].map((runId) => memory.has(onTrain(runId))), [false, true], 'the two seconds of each run count from its own search');
+  void memory.tick(); // Run 2 was asked about last, and then run 1.
+  await last().answer(true);
+  assert.deepEqual(last().places.map(({ runId }) => runId), [1]);
+});
+
+test('a run whose search the database cuts off rests for ten seconds, comes last then, and costs the other runs nothing', async () => {
+  const { memory, learn, pass, searches, last, problems } = open();
+  learn(undefined, onTrain(1), 1);
+  learn(undefined, onTrain(2), 2); // Asked about last, so it is searched first.
+  const round = async () => {
+    const before = searches.length;
+    void memory.tick();
+    for (let next = searches[before]; next; next = searches[searches.indexOf(next) + 1]) await (next.places[0]?.runId === 2 ? next.fail(TOO_SLOW) : next.answer(true));
+    pass(1_000);
+    assert.equal(memory.has(onTrain(1)), true);
+    memory.has(onTrain(2)); // Still asked about last, all the time.
+    return searches.slice(before).map(({ places }) => places[0]?.runId);
+  };
+  assert.deepEqual(await round(), [2, 1]);
+  for (let second = 1; second < 10; second += 1) assert.deepEqual(await round(), [1], `second ${second}`);
+  assert.deepEqual(await round(), [1, 2]);
+  assert.deepEqual(await round(), [1]);
+  assert.equal(memory.has(onTrain(2)), false);
+  learn(undefined, onTrain(2), 2);
+  assert.equal(memory.has(onTrain(2)), true, 'what a buyer finds still counts');
+  assert.equal(problems.length, 1, 'one line in the log');
+  pass(10_000);
+  void memory.tick();
+  await last().answer(true);
+  await last().answer(true);
+  assert.equal(problems.length, 2);
+  assert.equal(problems[1], undefined, 'and one when all is well again');
+});
+
+test('any other failure ends the round, because the database is away for every run', async () => {
+  const { memory, learn, searches, last } = open();
+  for (const runId of [1, 2]) learn(undefined, onTrain(runId), runId);
+  void memory.tick();
+  await last().fail();
+  assert.equal(searches.length, 1);
+  void memory.tick();
+  assert.deepEqual(last().places.map(({ runId }) => runId), [2], 'and the next round begins as usual');
 });
 
 test('at most 200 journeys are watched, and asking for many others does not push out a popular one', () => {
@@ -377,7 +440,7 @@ test('the search of the memory says the same as a sale would, for many journeys 
   };
   const seen = new Set<boolean>();
   for (let round = 0; round < 6; round += 1) {
-    const soldOut = await findSoldOut(pool, places);
+    const soldOut = (await Promise.all(runs.map(({ id }) => findSoldOut(pool, places.filter(({ runId }) => runId === id))))).flat();
     assert.equal(soldOut.length, places.length);
     for (const [i, place] of places.entries()) {
       assert.equal(soldOut[i], await sell(place, false) === 'sold_out', JSON.stringify(place));
