@@ -1,1 +1,2 @@
 - [Local probing pitfalls](reference_local_probing.md) — timeouts, log rotation, load that fills the pool, safe hook tests, races on an own database
+- [Stops and complete reports](feedback_stops_and_reports.md) — leave a stopped step, report every result, say what was only read
