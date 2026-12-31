@@ -1,5 +1,5 @@
-import type { FastifyInstance } from 'fastify';
-import { refuseWhenBusy, type ImpatientPool } from '../db.ts';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
+import { isTooSlow, refuseWhenBusy, type ImpatientPool } from '../db.ts';
 import { WrongSignature, noticeBadRequests } from '../errors.ts';
 import { isSigned } from '../payment-signature.ts';
 import { isReadable, recordPayment, type Payment } from '../payments.ts';
@@ -53,9 +53,9 @@ export function addPaymentRoutes(app: FastifyInstance, pool: ImpatientPool, secr
       schema: { querystring: NO_FIELDS, headers, body: message, response: { 200: received } }, preHandler: refuseWhenBusy(pool),
     }, async (request) => {
       const { type, ...payment } = request.body;
-      // A failed payment changes nothing: the hold runs on, and the buyer may try again. So the order of messages does not matter.
-      const result = type === 'payment.failed' ? 'failed' : await recordPayment(pool, payment);
       const { paymentId } = payment;
+      // A failed payment changes nothing: the hold runs on, and the buyer may try again. So the order of messages does not matter.
+      const result = type === 'payment.failed' ? 'failed' : await store(pool, payment, request.log);
       if (typeof result === 'object') {
         request.log.error({ paymentId, stored: forLog(result), refused: forLog(payment) }, 'the provider used one payment number for two payments');
       } else {
@@ -66,6 +66,16 @@ export function addPaymentRoutes(app: FastifyInstance, pool: ImpatientPool, secr
     });
     done();
   });
+}
+
+async function store(pool: ImpatientPool, payment: Payment, log: FastifyBaseLogger) {
+  try {
+    return await recordPayment(pool, payment);
+  } catch (error) {
+    // The provider hears "busy" and sends it again. If that never helps, somebody has paid for nothing, so a person has to see it (SEC-051).
+    if (isTooSlow(error)) log.error({ paymentId: payment.paymentId }, 'a payment could not be stored in time');
+    throw error;
+  }
 }
 
 /** Enough of the booking id to find the booking. The rest of it cannot be guessed, and whoever knows it can cancel the booking (SEC-017). */

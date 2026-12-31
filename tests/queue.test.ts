@@ -14,6 +14,7 @@ const DATABASE = 'booking_test_queue'; // Its own, because all servers on one da
 
 interface Queued { status: string; ahead: number; askAgainInSeconds: number; ticket: string }
 const isQueued = ({ statusCode }: LightMyRequestResponse) => statusCode === 202;
+const isWarning = (line: string) => line.includes('"level":40') && line.includes('a statement took longer than its limit');
 const savedNumbers = () => asOwner(async (owner) => {
   const { rows: [row] } = await owner.query<{ door: string; given: string }>('SELECT door, given FROM waiting_room');
   return { door: Number(row?.door), given: Number(row?.given) };
@@ -128,7 +129,7 @@ test('somebody whose turn has come hears "busy" while no connection is free, nob
 });
 
 test('whoever waits too long for their turn to join a blocked line hears "busy" and keeps their place in the room, and it costs no connection', { timeout: 20_000 }, async (t) => {
-  const { wait, pools } = await setUp(t, { perSecond: 100 });
+  const { wait, pools, log } = await setUp(t, { perSecond: 100 });
   const full = await addTrain({ stations: ['A', 'B'], berths: 0 }, DATABASE);
   const change = { train: full, waitlist: true };
   let opened = 0;
@@ -144,6 +145,7 @@ test('whoever waits too long for their turn to join a blocked line hears "busy" 
     return answer;
   }, DATABASE);
   assert.deepEqual([refused.statusCode, refused.json<{ error: string }>().error], [503, 'busy']);
+  assert.equal(log.filter(isWarning).length, 1); // One line, as for every refusal, but one that stands out (SEC-051).
   const joined = await wait(key, String(refused.headers['queue-ticket']), change);
   assert.deepEqual([joined.statusCode, joined.json<Booking>().status], [201, 'waiting']);
   assert.equal(opened, 1);
@@ -254,4 +256,35 @@ test('the log holds neither a ticket nor a key', async (t) => {
   await buy(key, ticket);
   assert.ok(log.length > 0);
   assert.ok(!log.some((line) => line.includes(ticket) || line.includes(key)));
+});
+
+test('while a whole table is locked, a buyer hears "busy" and not an error, whichever step meets the lock', { timeout: 20_000 }, async (t) => {
+  const { train, wait, log } = await setUp(t, { perSecond: 100 });
+  for (const table of ['bookings', 'runs']) {
+    log.length = 0;
+    const key = randomUUID();
+    const refused = await asOwner(async (slow) => {
+      await slow.query('BEGIN');
+      await slow.query(`LOCK TABLE ${table} IN ACCESS EXCLUSIVE MODE`);
+      const answer = await wait(key);
+      await slow.query('ROLLBACK');
+      return answer;
+    }, DATABASE);
+    assert.deepEqual([refused.statusCode, refused.json<{ error: string }>().error], [503, 'busy'], table);
+    assert.equal(log.filter(isWarning).length, 1, table);
+    const { rows } = await asOwner((owner) => owner.query('SELECT FROM bookings WHERE idempotency_key = $1', [key]), DATABASE);
+    assert.equal(rows.length, 0, table);
+    const booked = await wait(key, String(refused.headers['queue-ticket']));
+    assert.deepEqual([booked.statusCode, booked.json<Booking>().train], [201, train], table);
+  }
+});
+
+test('ordinary crowding is no warning', { timeout: 10_000 }, async (t) => {
+  const { pools, wait, log } = await setUp(t, { perSecond: 100 });
+  const taken = await Promise.all(Array.from({ length: 8 }, () => pools.sales.connect()));
+  const refused = await wait();
+  for (const client of taken) client.release();
+  assert.deepEqual([refused.statusCode, refused.json<{ error: string }>().error], [503, 'busy']);
+  assert.ok(log.some((line) => line.includes('"level":30') && line.includes('too busy')));
+  assert.ok(!log.some((line) => /"level":[456]0/.test(line)), log.join(''));
 });

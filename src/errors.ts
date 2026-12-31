@@ -22,7 +22,9 @@ export function addErrorHandling(app: FastifyInstance): void {
       return reply.code(401).send({ error: 'wrong_signature', message: 'The signature is missing, wrong or too old.' });
     }
     if (error instanceof Busy || isTooSlow(error)) { // Nothing was done, so the request can be sent again.
-      request.log.info({ reason: error instanceof Busy ? undefined : 'a statement took longer than its limit' }, 'too busy');
+      if (error instanceof Busy) request.log.info('too busy');
+      // One line for each refusal, as above, so a rush writes no more than before. But a statement that is always too slow must stand out (SEC-051).
+      else request.log.warn({ code: (error as { code: string }).code, url: request.routeOptions.url }, 'a statement took longer than its limit');
       const ticket = reply.ticketIfBusy?.();
       if (ticket !== undefined) reply.header(TICKET, ticket); // If it was their turn, its minute starts anew, because it was not their fault.
       return reply.code(503).header('retry-after', '1').send({ error: 'busy', message: 'Too many requests at the moment. Please send the same request again in a second, with the same key, and with the newest queue-ticket if you have one.' });

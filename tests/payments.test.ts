@@ -122,6 +122,27 @@ test('a signed payment that we cannot even store leaves its number in the log, a
   assert.doesNotMatch(errors(), /SECRET/);
 });
 
+test('a payment that cannot be stored in time is "busy" for the provider and an error in the log, and counts when it is sent again', { timeout: 15_000 }, async (t) => {
+  const { app, hold, saved, lines } = await setUp(t);
+  const booking = await hold();
+  const payment = paymentFor(booking);
+  const refused = await asOwner(async (slow) => {
+    await slow.query('BEGIN');
+    await slow.query('SELECT FROM bookings WHERE id = $1 FOR UPDATE', [booking.id]);
+    const answer = await sendPayment(app, payment);
+    await slow.query('ROLLBACK');
+    return answer;
+  });
+  assert.deepEqual([refused.statusCode, refused.json<{ error: string }>().error], [503, 'busy']);
+  const errors = lines.filter((line) => line.includes('"level":50'));
+  assert.equal(errors.length, 1, errors.join(''));
+  assert.match(errors.join(''), new RegExp(`"paymentId":"${payment.paymentId}".*could not be stored in time`));
+  assert.ok(!lines.join('').includes(booking.id)); // Whoever knows it can cancel the booking (SEC-017).
+  assert.deepEqual((await saved(booking.id)).payments, []);
+  assert.equal((await sendPayment(app, payment)).statusCode, 200);
+  assert.equal((await saved(booking.id)).status, 'confirmed');
+});
+
 test('I3: a second payment for the same booking is refunded', async (t) => {
   const { app, hold, saved } = await setUp(t);
   const booking = await hold();
