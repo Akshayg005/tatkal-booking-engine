@@ -5,7 +5,8 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import type { Booking } from '../../src/bookings.ts';
-import { appDatabase, appForTest, withNewKey } from '../helpers.ts';
+import { createPools } from '../../src/db.ts';
+import { appDatabase, appForTest, openFirst, withNewKey } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 
 const DATABASE = 'booking_test_races'; // Its own, because allAtOnce locks a whole table.
@@ -13,12 +14,11 @@ const STATIONS = ['A', 'B', 'C', 'D'];
 
 const SALES = 8; // How many sales one server can work on at the same moment (0024).
 
-/** Several servers that share the database, each with all of its connections for sales already open. */
-async function openServers(t: TestContext, count: number): Promise<FastifyInstance[]> {
-  const servers = Array.from({ length: count }, () => appForTest(t, appDatabase(DATABASE)));
-  await Promise.all(servers.flatMap((server) =>
-    Array.from({ length: SALES }, () => buy(server, '00000', 'A', 'B')))); // No such train, but looking for it opens the connections for sales.
-  return servers;
+/** Several servers that share the database, each with its connections for these kinds of work already open. */
+async function openServers(t: TestContext, count: number, ...kinds: ('sales' | 'buyers')[]): Promise<FastifyInstance[]> {
+  const pools = Array.from({ length: count }, () => createPools(appDatabase(DATABASE)));
+  await openFirst(...pools.flatMap((each) => kinds.map((kind) => each[kind])));
+  return pools.map((each) => appForTest(t, appDatabase(DATABASE), each));
 }
 
 const buy = (server: FastifyInstance, train: string, from: string, to: string) => server.inject({
@@ -57,7 +57,7 @@ async function inRounds(t: TestContext, count: number, round: (t: TestContext) =
 
 test('two buyers of the last berth: one gets it, and the other gets 409', { timeout: 60_000 }, async (t) => {
   await inRounds(t, 20, async (round) => {
-    const [server] = await openServers(round, 1); // The first sale on a connection is slower, so new ones overlap more.
+    const [server] = await openServers(round, 1, 'sales'); // The first sale on a connection is slower, so new ones overlap more.
     assert.ok(server);
     const train = await addTrain({ stations: STATIONS, berths: 1 }, DATABASE);
     const counts = await allAtOnce(2, () => [buy(server, train, 'A', 'D'), buy(server, train, 'A', 'D')]);
@@ -67,7 +67,7 @@ test('two buyers of the last berth: one gets it, and the other gets 409', { time
 
 test('twenty buyers on two servers buy all five berths, and nobody gets a 500', { timeout: 60_000 }, async (t) => {
   await inRounds(t, 10, async (round) => {
-    const servers = await openServers(round, 2);
+    const servers = await openServers(round, 2, 'sales');
     const train = await addTrain({ stations: STATIONS, berths: 5 }, DATABASE);
     // The other four wait for a connection.
     const counts = await allAtOnce(2 * SALES, () => servers.flatMap((server) =>
@@ -79,7 +79,7 @@ test('twenty buyers on two servers buy all five berths, and nobody gets a 500', 
 test('I1: bookings racing with repeated cancellations never sell a berth twice, and every answer is true', {
   timeout: 60_000,
 }, async (t) => {
-  const servers = await openServers(t, 2);
+  const servers = await openServers(t, 2, 'sales', 'buyers');
   const train = await addTrain({ stations: STATIONS, berths: 2 }, DATABASE);
   const active = new Set<string>();
   await Promise.all(Array.from({ length: 6 }, async (_, buyer) => {

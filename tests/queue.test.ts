@@ -7,23 +7,25 @@ import type { LightMyRequestResponse } from 'fastify';
 import { buildApp } from '../src/app.ts';
 import type { Booking } from '../src/bookings.ts';
 import { createPools } from '../src/db.ts';
-import { DATABASE_URL, DEAD_DATABASE_URL, PAYMENT_SECRET, QUEUE_SECRET, sendPayment } from './helpers.ts';
+import { DEAD_DATABASE_URL, PAYMENT_SECRET, QUEUE_SECRET, appDatabase, openFirst, sendPayment } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
+
+const DATABASE = 'booking_test_queue'; // Its own, because all servers on one database share the row with the numbers, and a test here locks it.
 
 interface Queued { status: string; ahead: number; askAgainInSeconds: number; ticket: string }
 const isQueued = ({ statusCode }: LightMyRequestResponse) => statusCode === 202;
 const savedNumbers = () => asOwner(async (owner) => {
   const { rows: [row] } = await owner.query<{ door: string; given: string }>('SELECT door, given FROM waiting_room');
   return { door: Number(row?.door), given: Number(row?.given) };
-});
+}, DATABASE);
 
 async function setUp(t: TestContext, { perSecond = 5, berths = 50 } = {}) {
-  await asOwner((owner) => owner.query('UPDATE waiting_room SET door = reserved, given = reserved')); // The crowd of the test before has gone home.
+  await asOwner((owner) => owner.query('UPDATE waiting_room SET door = reserved, given = reserved'), DATABASE); // The crowd of the test before has gone home.
   const log: string[] = [];
-  const pools = createPools(DATABASE_URL);
+  const pools = createPools(appDatabase(DATABASE));
   const app = buildApp({ pools, paymentSecret: PAYMENT_SECRET, queue: { perSecond, secret: QUEUE_SECRET }, logger: { level: 'info', stream: { write: (line: string) => { log.push(line); } } } });
   t.after(() => app.close());
-  const train = await addTrain({ stations: ['A', 'B'], berths });
+  const train = await addTrain({ stations: ['A', 'B'], berths }, DATABASE);
   const buy = (key: string = randomUUID(), ticket?: string, change: object = {}) => app.inject({
     method: 'POST', url: '/bookings', headers: { 'idempotency-key': key, ...(ticket !== undefined && { 'queue-ticket': ticket }) },
     payload: { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha', ...change },
@@ -43,7 +45,8 @@ async function setUp(t: TestContext, { perSecond = 5, berths = 50 } = {}) {
 }
 
 test('in a crowd, people hear how many are ahead, get a ticket, and get their berth when their turn comes', { timeout: 20_000 }, async (t) => {
-  const { buy, wait } = await setUp(t);
+  const { pools, buy, wait } = await setUp(t);
+  await openFirst(pools.sales); // Several may walk in at the same moment.
   const keys = Array.from({ length: 15 }, () => randomUUID());
   const first = await Promise.all(keys.map((key) => buy(key)));
   assert.ok(first.filter(isQueued).length >= 14, 'nearly all of them must have to wait');
@@ -111,6 +114,7 @@ test('somebody whose turn has come hears "busy" while no connection is free, the
   const key = randomUUID();
   const { ticket } = (await buy(key)).json<Queued>();
   await sleep(2_000); // The turn has come meanwhile.
+  await openFirst(pools.sales);
   const clients = await Promise.all(Array.from({ length: pools.sales.options.max }, () => pools.sales.connect()));
   try {
     const waiting = Array.from({ length: pools.sales.options.max }, () => pools.sales.connect().then((client) => client.release(), () => undefined));
@@ -150,13 +154,14 @@ test('a save that hangs does not hold up /health, stops the door, and the door o
       await sleep(50);
     }
     await slow.query('ROLLBACK');
-  });
+  }, DATABASE);
   assert.equal((await wait()).statusCode, 201);
   assert.ok(told('open again'));
 });
 
 test('a slow /health does not keep the numbers from being saved', { timeout: 20_000 }, async (t) => {
   const { crowd, pools } = await setUp(t, { perSecond: 20 });
+  await openFirst(pools.sales);
   const health = await pools.health.connect();
   try {
     const before = await savedNumbers();
@@ -177,7 +182,7 @@ test('tickets keep their order when the server is started anew', { timeout: 20_0
 });
 /** A second server on the same database, as after a restart, and what somebody new hears there. */
 async function setUpAgain(t: TestContext, key: string): Promise<Queued> {
-  const app = buildApp({ pools: createPools(DATABASE_URL), logger: false, paymentSecret: PAYMENT_SECRET, queue: { perSecond: 1, secret: QUEUE_SECRET } });
+  const app = buildApp({ pools: createPools(appDatabase(DATABASE)), logger: false, paymentSecret: PAYMENT_SECRET, queue: { perSecond: 1, secret: QUEUE_SECRET } });
   t.after(() => app.close());
   const answer = await app.inject({ method: 'POST', url: '/bookings', headers: { 'idempotency-key': key }, payload: { train: '12345', date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha' } });
   assert.equal(answer.statusCode, 202, answer.body);

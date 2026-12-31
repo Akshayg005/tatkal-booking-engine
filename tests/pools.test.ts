@@ -8,8 +8,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Pool } from 'pg';
 import { buildApp } from '../src/app.ts';
 import { book, type Booking } from '../src/bookings.ts';
-import { Busy, createPool, createPools, keepOpen, type Pools } from '../src/db.ts';
-import { DATABASE_URL, DEAD_DATABASE_URL, PAYMENT_SECRET, appForTest, sendPayment } from './helpers.ts';
+import { Busy, createPool, createPools, keepOpen, type ImpatientPool, type Pools } from '../src/db.ts';
+import { DATABASE_URL, DEAD_DATABASE_URL, PAYMENT_SECRET, appForTest, openFirst, sendPayment } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 async function setUp(t: TestContext, berths = 5) {
@@ -33,7 +33,8 @@ async function setUp(t: TestContext, berths = 5) {
 }
 
 /** Takes every connection of a pool, and gives them back afterwards. */
-async function whileFull(pool: Pool, use: () => Promise<void>): Promise<void> {
+async function whileFull(pool: ImpatientPool, use: () => Promise<void>): Promise<void> {
+  await openFirst(pool);
   const clients = await Promise.all(Array.from({ length: pool.options.max }, () => pool.connect()));
   try {
     await use();
@@ -118,6 +119,7 @@ test('SEC-045: without a database, opening the connections neither fails nor hol
 
 test('sixty people who wait for their turn to join a line keep nobody from reading or cancelling a booking', { timeout: 10_000 }, async (t) => {
   const { app, pools, full, buy } = await setUp(t);
+  await openFirst(pools.sales, pools.buyers);
   const mine = await Promise.all(Array.from({ length: 5 }, async () => (await buy()).json<Booking>().id));
   await asOwner(async (slow) => {
     await slow.query('BEGIN');
@@ -184,7 +186,8 @@ test('everybody who asks about the health at the same moment shares one question
 
 for (const [seconds, outcome] of [[0.5, 'the same booking'], [1.6, 'or hears to send it again']] as const) {
   test(`I3: a copy of a request that takes ${seconds} seconds to save gets ${outcome}`, async (t) => {
-    const { train, buy } = await setUp(t);
+    const { pools, train, buy } = await setUp(t);
+    await openFirst(pools.sales);
     const key = randomUUID();
     const answers = await asOwner(async (original) => {
       await original.query('BEGIN');

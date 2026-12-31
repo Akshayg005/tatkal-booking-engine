@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
-import { createPool, createPools, type ImpatientPool, type Pools } from '../src/db.ts';
+import { createPool, createPools, keepOpen, type ImpatientPool, type Pools } from '../src/db.ts';
 import { signMessage } from '../src/payment-signature.ts';
 import type { Payment } from '../src/payments.ts';
 import { DATABASE_SERVER } from './database-server.ts';
@@ -38,6 +39,16 @@ export const allFrom = (pool: ImpatientPool): Pools => ({ sales: pool, joining: 
  * buyers must wait at the same moment. On a slow machine, the first one would have given up before the last one arrives. The real limit is tested in pools.test.ts.
  */
 export const patientPools = (databaseUrl = DATABASE_URL): Pools => allFrom(createPool(databaseUrl));
+
+/**
+ * Opens all connections of these pools, as the real server does before its first request. For tests that need several at the same moment: opening them
+ * may take longer than a buyer waits, and whoever waits too long rightly hears "busy" (0024). Name only the pools that the test needs, because all tests
+ * together share the 100 connections of one PostgreSQL.
+ */
+export async function openFirst(...pools: ImpatientPool[]): Promise<void> {
+  await keepOpen({ ...pools } as unknown as Pools);
+  while (pools.some((pool) => pool.idleCount < pool.options.max)) await sleep(5); // keepOpen() does not wait for those that take long.
+}
 
 /** Builds the real app for one test, and closes it (and its pools) when the test ends. */
 export function appForTest(t: TestContext, databaseUrl = DATABASE_URL, pools = createPools(databaseUrl)): FastifyInstance {

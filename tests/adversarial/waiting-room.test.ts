@@ -5,12 +5,11 @@ import { readFile } from 'node:fs/promises';
 import { after, before, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { LightMyRequestResponse } from 'fastify';
-import type { Pool } from 'pg';
 import { buildApp } from '../../src/app.ts';
-import { createPool, createPools } from '../../src/db.ts';
+import { createPool, createPools, type ImpatientPool } from '../../src/db.ts';
 import { migrate } from '../../src/migrate.ts';
 import { WaitingRoom, type Numbers } from '../../src/waiting-room.ts';
-import { PASSWORDS, PAYMENT_SECRET, QUEUE_SECRET, appDatabase, withDatabase } from '../helpers.ts';
+import { PASSWORDS, PAYMENT_SECRET, QUEUE_SECRET, appDatabase, openFirst, withDatabase } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 
 const DATABASE = 'booking_test_room_attack'; // Its own, because there is only one line for each database.
@@ -72,6 +71,7 @@ test('after a crash, somebody new is not told to stay away for longer than the r
 
 test('whoever walks straight in and then hears "busy" does not end up behind everybody who came later', { timeout: 20_000 }, async (t) => {
   const { pools, buy } = await openServer(t, 1);
+  await openFirst(pools.sales);
   await sleep(1_500); // Nobody waits, and the door may let one person in.
   const taken = await Promise.all(Array.from({ length: pools.sales.options.max }, () => pools.sales.connect()));
   const first = randomUUID();
@@ -91,7 +91,8 @@ test('nobody hears "queued" when nobody waits, also right after a start', async 
 });
 
 /** Runs something while no sale and no place in line can get a connection. */
-async function whileFull<T>(pool: Pool, work: () => Promise<T>): Promise<T> {
+async function whileFull<T>(pool: ImpatientPool, work: () => Promise<T>): Promise<T> {
+  await openFirst(pool);
   const taken = await Promise.all(Array.from({ length: pool.options.max }, () => pool.connect()));
   return work().finally(() => { taken.forEach((client) => { client.release(); }); });
 }

@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import type { Booking } from '../src/bookings.ts';
-import { appForTest } from './helpers.ts';
+import { createPools } from '../src/db.ts';
+import { DATABASE_URL, appForTest, openFirst } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 /** A train from A to D, and a way to send the same booking with a key of our choice. */
-async function setUp(t: TestContext, berths: number) {
-  const app = appForTest(t);
+async function setUp(t: TestContext, berths: number, pools = createPools(DATABASE_URL)) {
+  const app = appForTest(t, DATABASE_URL, pools);
   const train = await addTrain({ stations: ['A', 'B', 'C', 'D'], berths });
   const send = (key: string | undefined, change: object = {}) => app.inject({
     method: 'POST', url: '/bookings',
@@ -34,7 +35,9 @@ test('I3: the same request again gives the same booking, and sells nothing more'
 });
 
 test('I3: many copies at the same moment sell one berth, and all get the same booking', async (t) => {
-  const { send, sold } = await setUp(t, 30);
+  const pools = createPools(DATABASE_URL);
+  const { send, sold } = await setUp(t, 30, pools);
+  await openFirst(pools.sales);
   for (let round = 0; round < 10; round += 1) {
     const key = randomUUID();
     const answers = await Promise.all(Array.from({ length: 10 }, () => send(key)));

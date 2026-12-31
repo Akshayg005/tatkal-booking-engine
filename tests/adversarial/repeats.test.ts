@@ -8,7 +8,7 @@ import type { Client } from 'pg';
 import { buildApp } from '../../src/app.ts';
 import type { Booking } from '../../src/bookings.ts';
 import { createPool, createPools } from '../../src/db.ts';
-import { DATABASE_URL, PAYMENT_SECRET, allFrom, patientPools } from '../helpers.ts';
+import { DATABASE_URL, PAYMENT_SECRET, allFrom, openFirst, patientPools } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 import { openWire } from './support.ts';
 
@@ -88,7 +88,9 @@ test('I3: a repeat of a saved booking does not have to wait for the sale of anot
 });
 
 test('one sale that is stuck does not turn buyers away while other berths are free', async (t) => {
-  const { train, send } = await setUp(t, 20);
+  const pools = createPools(DATABASE_URL);
+  const { train, send } = await setUp(t, 20, pools);
+  await openFirst(pools.sales); // Opening five at once may take longer than a buyer waits (0024), and that is not what this test is about.
   const answers = await asOwner(async (stuck) => {
     await beginSale(stuck, train);
     const all = await Promise.all(Array.from({ length: 5 }, () => send(randomUUID())));
@@ -116,7 +118,9 @@ test('I3: copies that go for different berths at the same moment sell one berth,
 });
 
 test('I3: one key for different journeys at the same moment books one of them, and refuses the others', async (t) => {
-  const { send, sold } = await setUp(t, 30);
+  const pools = createPools(DATABASE_URL);
+  const { send, sold } = await setUp(t, 30, pools);
+  await openFirst(pools.sales);
   for (let round = 1; round <= 10; round += 1) {
     const key = randomUUID();
     const answers = await Promise.all(['Asha', 'Ravi', 'Meena', 'Vijay', 'Leela', 'Kiran'].map((passengerName) => send(key, { passengerName })));

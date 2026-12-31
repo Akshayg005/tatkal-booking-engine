@@ -9,7 +9,7 @@ import { buildApp } from '../src/app.ts';
 import { book, tryToBook, type Booking } from '../src/bookings.ts';
 import { Busy, createPool, createPools } from '../src/db.ts';
 import { MOST, SoldOut, findSoldOut, lookForKeys, type Place } from '../src/sold-out.ts';
-import { DATABASE_URL, PAYMENT_SECRET, QUEUE_SECRET } from './helpers.ts';
+import { DATABASE_URL, PAYMENT_SECRET, QUEUE_SECRET, openFirst } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
 const JOURNEY = { train: '12345', date: DATE, class: 'SL', from: 'A', to: 'B' };
@@ -199,6 +199,7 @@ async function setUp(t: TestContext, { berths = 1, perSecond = 1_000 } = {}) {
 
 test('people who hear "sold out" from memory take no number, and need no connection for sales', async (t) => {
   const { pools, buy, come, sellOut } = await setUp(t);
+  await openFirst(pools.memory);
   await sellOut();
   const sales = t.mock.method(pools.sales, 'connect');
   const looks = t.mock.method(pools.memory, 'query');
@@ -287,6 +288,7 @@ test('I3: a request does not hear "sold out" if a copy of it got the berth while
 test('if the look for the key fails, the answer is "busy" and never "sold out"', async (t) => {
   const { pools, buy, sellOut } = await setUp(t);
   await sellOut();
+  await openFirst(pools.memory);
   const taken = await Promise.all([1, 2, 3].map(() => pools.memory.connect()));
   const waitedInVain = await buy();
   for (const client of taken) client.release();
