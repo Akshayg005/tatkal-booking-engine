@@ -7,9 +7,10 @@ declare module 'fastify' {
   interface FastifyReply { ticketIfBusy: (() => string) | undefined }
 }
 
-const TURN = 60; // Seconds for which a turn stays open after it has come.
+const TURN = 90; // Seconds for which a turn stays open after it has come. Longer than the longest pause, or somebody who does as told could miss it.
 const OLDEST_TICKET = 3_600; // Seconds. Otherwise a door that keeps stopping would keep a turn open for ever.
-const LONGEST_PAUSE = 30; // Seconds until somebody asks again, however long the line is. The train may be full by then.
+const LONGEST_PAUSE = { atFirst: 45, atMost: 60 }; // Seconds until somebody asks again. The train may be full by then. It grows with the line. The memory for "sold out" counts on the second one (0023).
+const ASK_PER_SECOND = 1_000; // How often all people in line may ask together, before the longest pause grows.
 const SAVE_EVERY = 1_000; // Milliseconds.
 const SPEED_WHILE_BUSY = 0.1; // Of the usual speed. Not 0, or whoever keeps the sales busy could shut out everybody else (SEC-049).
 export const TICKET = 'queue-ticket'; // The header, in requests and in answers.
@@ -29,6 +30,7 @@ interface Surroundings extends QueueOptions {
   isBusy: () => boolean;
   tell?: (problem: unknown) => void; // Called when saving begins to fail, and without a problem when it works again.
   now?: () => number;
+  random?: () => number; // From 0 to 1, like Math.random.
 }
 
 const BLOCK = 1_024;
@@ -71,6 +73,7 @@ class EmptyNumbers {
 export class WaitingRoom {
   readonly #around: Surroundings;
   readonly #now: () => number;
+  readonly #random: () => number;
   #ready = false; // True once the saved numbers have been read.
   #away = false; // The last save failed.
   #door = 0; // Everybody up to this number may go on. Never beyond the last number.
@@ -78,6 +81,7 @@ export class WaitingRoom {
   #reserved = 0; // No higher number may be given out before the next save.
   #skip = { after: 0, to: 0 }; // Numbers that the server before this one reserved, and hardly gave to anybody: from the first (not included) to the second.
   readonly #empty = new EmptyNumbers();
+  #inLine = 0; // How many people were waiting a moment ago.
   #credit = 1; // How many people the door may let in right now.
   #doors: number[] = []; // Where the door was at the end of each of the last seconds in which it was open. While the sales are busy, these take ten times as long.
   #opened = 0; // Milliseconds since the last of these.
@@ -93,6 +97,7 @@ export class WaitingRoom {
   constructor(around: Surroundings) {
     this.#around = around;
     this.#now = around.now ?? Date.now;
+    this.#random = around.random ?? Math.random;
     this.#ticked = this.#now();
   }
 
@@ -119,7 +124,7 @@ export class WaitingRoom {
   }
 
   /**
-   * The ticket for somebody who hears "busy" and was let in with this one: the minute starts anew, but the hour does not. A ticket whose turn has not come stays as it is.
+   * The ticket for somebody who hears "busy" and was let in with this one: its time starts anew, but the hour does not. A ticket whose turn has not come stays as it is.
    * It stands for no number in line any more, only for a turn at this open second. So whatever happens in line, or a crash, cannot end it early.
    */
   renew(key: string, ticket: string): string {
@@ -169,6 +174,7 @@ export class WaitingRoom {
       }
       this.#empty.forget(this.#doorOneTurnAgo()); // Not earlier, or an emptied number would become a turn as soon as the door has passed it.
     }
+    this.#inLine = this.#peopleUpTo(this.#last);
     const changed = !this.#ready || this.#away || this.#door !== this.#savedDoor || this.#renewedAt > this.#savedOpenSeconds || this.#reserved - this.#last < this.#reserveFor(0);
     if (changed && Math.abs(now - this.#savedAt) >= SAVE_EVERY) await this.#save();
   }
@@ -204,7 +210,7 @@ export class WaitingRoom {
     return mine.count <= this.#door ? { inTurn: true } : { inTurn: false, number: mine.count };
   }
 
-  /** Everybody up to this number has had their minute. */
+  /** The turn of everybody up to this number is over. */
   #doorOneTurnAgo(): number {
     return this.#doors.length > TURN ? this.#doors[0] ?? 0 : 0;
   }
@@ -216,8 +222,19 @@ export class WaitingRoom {
   }
 
   #wait(number: number, ticket: string): Answer {
-    const people = Math.max(this.#place(number) - this.#place(this.#door) - this.#empty.between(this.#door, number), 1);
-    return { turn: false, ahead: people - 1, askAgainInSeconds: Math.min(Math.max(Math.ceil(people / this.#around.perSecond), 1), LONGEST_PAUSE), ticket };
+    const people = Math.max(this.#peopleUpTo(number), 1);
+    return { turn: false, ahead: people - 1, askAgainInSeconds: Math.ceil(Math.min(people / this.#around.perSecond, this.#somePause())), ticket };
+  }
+
+  /** How many people stand between the door and this number, with whoever has it. */
+  #peopleUpTo(number: number): number {
+    return this.#place(number) - this.#place(this.#door) - this.#empty.between(this.#door, number);
+  }
+
+  /** From a third of the longest pause to all of it, so that people who came together do not all come back together. On average two thirds, which is why there is a 1.5. */
+  #somePause(): number {
+    const longest = Math.min(Math.max(1.5 * this.#inLine / ASK_PER_SECOND, LONGEST_PAUSE.atFirst), LONGEST_PAUSE.atMost);
+    return longest * (1 + 2 * this.#random()) / 3;
   }
 
   /** How many numbers to save as taken in advance: at least a second's worth, or twice as many as the last moments used. */

@@ -49,14 +49,14 @@ test('a turn renewed with "busy" is still a turn a second later, also if the las
   assert.equal(answer.turn, true, `they stand in line again, behind ${answer.turn ? 0 : answer.ahead} people who came later or were in their turn too`);
 });
 
-test('a turn renewed with "busy" stays open for a minute, also if nobody new comes meanwhile', async () => {
+test('a turn renewed with "busy" stays open for a minute and a half, also if nobody new comes meanwhile', async () => {
   const { room, pass } = await open();
   const key = randomUUID();
   let { ticket } = await room.ask(key, undefined);
-  for (let time = 1; time <= 4; time += 1) { // They ask again after 50 seconds each time.
+  for (let time = 1; time <= 4; time += 1) { // They ask again after 80 seconds each time.
     ticket = room.renew(key, ticket);
-    await pass(50);
-    assert.equal((await room.ask(key, ticket)).ticket, ticket, `the ticket from the "busy" answer number ${time} counted as none after 50 seconds`);
+    await pass(80);
+    assert.equal((await room.ask(key, ticket)).ticket, ticket, `the ticket from the "busy" answer number ${time} counted as none after 80 seconds`);
   }
 });
 

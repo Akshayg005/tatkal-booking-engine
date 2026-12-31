@@ -26,7 +26,7 @@ export function addErrorHandling(app: FastifyInstance): void {
       // One line for each refusal, as above, so a rush writes no more than before. But a statement that is always too slow must stand out (SEC-051).
       else request.log.warn({ code: (error as { code: string }).code, url: request.routeOptions.url }, 'a statement took longer than its limit');
       const ticket = reply.ticketIfBusy?.();
-      if (ticket !== undefined) reply.header(TICKET, ticket); // If it was their turn, its minute starts anew, because it was not their fault.
+      if (ticket !== undefined) reply.header(TICKET, ticket); // If it was their turn, its time starts anew, because it was not their fault.
       return reply.code(503).header('retry-after', '1').send({ error: 'busy', message: 'Too many requests at the moment. Please send the same request again in a second, with the same key, and with the newest queue-ticket if you have one.' });
     }
     // The connection broke while we were reading the request, so there is nobody left to answer.

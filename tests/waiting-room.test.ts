@@ -11,12 +11,12 @@ const PER_SECOND = 10;
 const SECRET = 'only-for-the-tests';
 
 /** A room with a clock that only the test moves, and a store that only the test can break. */
-async function open(store: Numbers = { door: 0, given: 0, reserved: 0, openSeconds: 0 }, { secret = SECRET, away = false } = {}) {
+async function open(store: Numbers = { door: 0, given: 0, reserved: 0, openSeconds: 0 }, { secret = SECRET, away = false, random = (): number => 0.5 } = {}) {
   let now = 1_800_000_000_000;
   const state = { away, busy: false, saves: 0 };
   const answer = <T>(value: () => T) => state.away ? Promise.reject(new Error('the database is away')) : Promise.resolve(value());
   const room = new WaitingRoom({
-    perSecond: PER_SECOND, secret, isBusy: () => state.busy, now: () => now,
+    perSecond: PER_SECOND, secret, isBusy: () => state.busy, now: () => now, random,
     load: () => answer(() => ({ ...store })),
     save: (numbers) => answer(() => { state.saves += 1; Object.assign(store, numbers); }),
   });
@@ -73,7 +73,7 @@ test('those who wait hear how many are ahead, and when to ask again', async () =
   for (const [number, ahead, seconds] of [[1, 0, 1], [101, 100, 11], [500, 499, 30]] as const) {
     const answer = await ask(room, nth(crowd, number));
     assert.ok(!answer.turn);
-    assert.deepEqual([answer.ahead, answer.askAgainInSeconds], [ahead, seconds]); // Never more than 30 seconds, because the train may be full by then.
+    assert.deepEqual([answer.ahead, answer.askAgainInSeconds], [ahead, seconds]); // The time until their turn, or a random pause if that is shorter. In the middle, that is 30 seconds.
   }
 });
 
@@ -100,10 +100,68 @@ test('a ticket that is made up, changed, of another key or of another secret cou
   assert.ok(!real.turn && real.ahead === 40 - door, 'the real ticket must still be good');
 });
 
-test('a turn is good for a minute after it has come, also for a repeat, and then a new number is needed', async () => {
+/** A line of this length, of which this server knows only the numbers. */
+const longLine = (people: number): Numbers => ({ door: 0, given: people, reserved: people, openSeconds: 0 });
+const ticketOf = (number: number, key: string) => `${number}.${signMessage('queue', SECRET, `${number}.${key}`, 1_800_000_000)}`;
+const pauseOf = (answer: Answer) => answer.turn ? assert.fail('nobody may get in here') : answer.askAgainInSeconds;
+
+test('people who came together do not come back together, and whoever is near the front comes when their turn is due', async () => {
+  let dice = 0;
+  const { room, pass } = await open(longLine(5_000), { random: () => dice });
+  await pass(0.1);
+  const back = new Map<number, number>();
+  for (let i = 0; i < 3_000; i += 1) {
+    dice = i / 3_000;
+    const pause = pauseOf(await ask(room, person()));
+    back.set(pause, (back.get(pause) ?? 0) + 1);
+  }
+  assert.deepEqual([Math.min(...back.keys()), Math.max(...back.keys())], [15, 45]);
+  assert.ok(Math.max(...back.values()) <= 110, `${Math.max(...back.values())} of 3,000 people come back in the same second`);
+  for (dice of [0, 0.5, 0.999]) {
+    const key = randomUUID();
+    assert.equal(pauseOf(await room.ask(key, ticketOf(100, key))), 10, 'their turn comes after 10 seconds, whatever the dice say');
+  }
+});
+
+test('the longest pause grows with the line, from 45 seconds up to 60', async () => {
+  for (const [people, least, most] of [[1_000, 15, 45], [30_000, 15, 45], [36_000, 18, 54], [40_000, 20, 60], [500_000, 20, 60]] as const) {
+    let dice = 0;
+    const { room, pass } = await open(longLine(people), { random: () => dice });
+    await pass(0.1);
+    const shortest = pauseOf(await ask(room, person()));
+    dice = 0.9999;
+    assert.deepEqual([shortest, pauseOf(await ask(room, person()))], [least, most], `${people} people in line`);
+  }
+});
+
+test('numbers that nobody has do not make the pause longer', async () => {
+  const afterCrash = await open({ ...longLine(1_000), reserved: 500_000 }, { random: () => 0.9999 });
+  await afterCrash.pass(0.1);
+  assert.equal(pauseOf(await ask(afterCrash.room, person())), 45, 'a reserve that hardly anybody got');
+  const { room, pass } = await open(longLine(40_000), { random: () => 0.9999 });
+  for (let number = 20_001; number <= 30_000; number += 1) { const key = String(number); room.leave(key, ticketOf(number, key)); }
+  await pass(0.1);
+  assert.equal(pauseOf(await ask(room, person())), 45, 'people who have left');
+});
+
+test('nobody loses a turn by coming back when they were told to, even if everybody in front leaves at once', async () => {
+  const { room, pass } = await open(longLine(40_000), { random: () => 0.9999 });
+  await pass(0.1);
+  const last = person();
+  const pause = pauseOf(await ask(room, last));
+  assert.equal(pause, 60);
+  for (let number = 1; number <= 40_000; number += 1) { const key = String(number); room.leave(key, ticketOf(number, key)); }
+  await join(room, 2_000); // Others come, so the door goes on.
+  await pass(1);
+  assert.ok(room.numbers().door > 40_000, 'their turn has come long before they were told to be back');
+  await pass(pause - 1 + 28); // Even with 28 seconds more for a slow phone.
+  assert.equal((await ask(room, last)).turn, true);
+});
+
+test('a turn is good for a minute and a half after it has come, also for a repeat, and then a new number is needed', async () => {
   const { room, pass } = await open();
-  const crowd = await join(room, 700); // The last turn comes after 70 seconds.
-  await pass(61);
+  const crowd = await join(room, 1_000); // The last turn comes after 100 seconds.
+  await pass(91);
   assert.equal((await ask(room, nth(crowd, 15))).turn, true);
   assert.equal((await ask(room, nth(crowd, 15))).turn, true, 'a repeat after a lost answer goes straight in again');
   await pass(3);
@@ -112,11 +170,11 @@ test('a turn is good for a minute after it has come, also for a repeat, and then
   assert.ok(!late.turn && late.ahead === given - door, 'a turn that is over must not count any more');
 });
 
-test('the minute starts when the turn comes, not when the number was given out', async () => {
+test('the time starts when the turn comes, not when the number was given out', async () => {
   const { room, pass } = await open();
-  const crowd = await join(room, 1_500);
-  await pass(121);
-  assert.equal((await ask(room, nth(crowd, 1_150))).turn, true);
+  const crowd = await join(room, 1_800);
+  await pass(151);
+  assert.equal((await ask(room, nth(crowd, 1_450))).turn, true);
 });
 
 test('SEC-049: while the sales are busy, the door goes on at a tenth of its speed, and a turn lasts for that much longer', async () => {
@@ -130,8 +188,8 @@ test('SEC-049: while the sales are busy, the door goes on at a tenth of its spee
   assert.ok(Math.abs(slow - door - 30 * PER_SECOND) <= 1, `the door went from ${door} to ${slow} in 300 seconds`);
   const newcomer = await ask(room, person());
   assert.ok(!newcomer.turn && newcomer.ahead === 1_000 - slow, 'somebody new gets a place in line, also now');
-  assert.equal((await ask(room, nth(crowd, 10))).turn, true, 'only 32 of the 60 seconds have counted');
-  await pass(320);
+  assert.equal((await ask(room, nth(crowd, 10))).turn, true, 'only 32 of the 90 seconds have counted');
+  await pass(620);
   assert.equal((await ask(room, nth(crowd, 10))).turn, false, 'the turn does not stay open for as long as the sales are busy');
   const before = room.numbers().door;
   state.busy = false;
@@ -349,13 +407,13 @@ for (const people of [1, 100]) {
     await pass(70);
     assert.equal(state.saves, saves, 'once nobody hears "busy" any more, there is nothing to save');
     await join(room, 5);
-    await pass(62);
-    assert.notEqual((await room.ask(silent.key, silent.ticket)).ticket, silent.ticket, 'whoever stops asking loses the turn after a minute');
+    await pass(92);
+    assert.notEqual((await room.ask(silent.key, silent.ticket)).ticket, silent.ticket, 'whoever stops asking loses the turn');
   });
 }
 
-test('a turn renewed with "busy" lasts for 60 open seconds, whatever the pause between two questions is', async () => {
-  for (const pause of [1, 29.5, 31, 45, 58, 59.5]) {
+test('a turn renewed with "busy" lasts for 90 open seconds, whatever the pause between two questions is', async () => {
+  for (const pause of [1, 29.5, 31, 59.5, 61, 88, 89.5]) {
     const { room, pass } = await open();
     await pass(70);
     const [who = person()] = await join(room, 1);
@@ -366,8 +424,8 @@ test('a turn renewed with "busy" lasts for 60 open seconds, whatever the pause b
       assert.deepEqual([answer.turn, answer.ticket], [true, renewed], `"busy" number ${time}, then a pause of ${pause} seconds`);
       who.ticket = renewed;
     }
-    await pass(62 - pause);
-    assert.notEqual((await room.ask(who.key, who.ticket)).ticket, who.ticket, 'it must end after its minute');
+    await pass(92 - pause);
+    assert.notEqual((await room.ask(who.key, who.ticket)).ticket, who.ticket, 'it must end after its time');
   }
 });
 
@@ -398,7 +456,7 @@ test('a turn renewed with "busy" outlives two crashes, also right after a jump o
     assert.ok(server.room.numbers().openSeconds >= 5_000, 'the count must go on where it was, or a turn would last for ever');
     for (const who of unlucky) assert.equal((await server.room.ask(who.key, who.ticket)).ticket, who.ticket, `crash ${crash}`);
   }
-  await server.pass(58);
+  await server.pass(88);
   for (const who of unlucky) assert.equal((await server.room.ask(who.key, who.ticket)).turn, true);
   await server.pass(5);
   for (const who of unlucky) assert.notEqual((await server.room.ask(who.key, who.ticket)).ticket, who.ticket);
@@ -511,7 +569,7 @@ test('nobody gets in faster by emptying numbers: each of them is worth nothing a
     assert.notEqual(who.ticket, old, 'an emptied number must not be a turn');
   }
   assert.ok(room.numbers().door - before <= 1, 'at most one of them may walk straight in, as anybody new could');
-  await pass(30); // Within the minute in which a turn would still be open.
+  await pass(30); // Within the time in which a turn would still be open.
   const early = nth(crowd, door + 200);
   const old = early.ticket;
   await ask(room, early);
@@ -526,7 +584,7 @@ test('only the owner of a ticket can empty its number, and only while it is in l
   room.leave(thief.key, waiting.ticket);
   room.leave(thief.key, waiting.ticket?.replace(/^\d+/, '52'));
   room.leave(thief.key, undefined);
-  room.leave(inside.key, inside.ticket); // Their turn has come, and stays open for its minute.
+  room.leave(inside.key, inside.ticket); // Their turn has come, and stays open for its time.
   assert.equal((await ask(room, inside)).turn, true);
   const { door } = room.numbers();
   const answer = await ask(room, waiting);

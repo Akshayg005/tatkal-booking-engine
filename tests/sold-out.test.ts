@@ -74,14 +74,14 @@ test('while people ask, the server keeps the answer fresh with one search for ev
   assert.deepEqual(last().places, [PLACE]);
 });
 
-test('a journey is watched until nobody has asked for 40 seconds, whatever the answer is', async () => {
+test('a journey is watched until nobody has asked for 70 seconds, whatever the answer is', async () => {
   for (const soldOut of [true, false]) {
     const { memory, learn, pass, searches, last } = open();
     learn();
-    for (let i = 0; i < 29; i += 1) { pass(1_000); void memory.tick(); await last().answer(soldOut); }
+    for (let i = 0; i < 60; i += 1) { pass(1_000); void memory.tick(); await last().answer(soldOut); }
     assert.equal(memory.has(JOURNEY), soldOut); // Somebody comes back after the longest pause of the waiting room.
-    for (let i = 0; i < 50; i += 1) { pass(1_000); void memory.tick(); await last().answer(soldOut); }
-    assert.equal(searches.length, 29 + 39);
+    for (let i = 0; i < 80; i += 1) { pass(1_000); void memory.tick(); await last().answer(soldOut); }
+    assert.equal(searches.length, 60 + 69);
     assert.equal(memory.size, 0);
   }
 });

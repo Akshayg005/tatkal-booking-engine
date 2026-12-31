@@ -43,7 +43,7 @@
   The waiting room (0022) is built. Its first audit and attack led to changes: everybody keeps their place after `busy`, a crash or a forged number. The server now opens its database connections before it takes requests,
   and keeps them (0024). The load tool plays people who wait in the room. It lets in 100 people a second, which is only a starting point. First runs with it showed that nearly
   everybody stood in line only to hear "sold out". Now they hear it at once from memory, before they take a number (0023), and the door skips the numbers of those who left (0022). An attack of this change found three gaps: in turns that were renewed with `busy`, and in a repeated request
-  that heard "sold out" while its first copy got a berth. They are closed (0022, 0023). Next: an audit and an attack of the repair,
+  that heard "sold out" while its first copy got a berth. They are closed (0022, 0023). The first full rushes showed a second crowd half a minute after the first, because everybody in line was told the same pause. Now they come back at different times (0022), which still has to be measured. Next: an audit and an attack of the repair,
   the cause of single stalls of one to three seconds that these runs showed, and then all measurements again.
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 

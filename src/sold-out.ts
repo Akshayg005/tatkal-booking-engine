@@ -4,7 +4,7 @@ import { TAKEN, type Journey, type NewBooking } from './bookings.ts';
 import { Busy, isTooSlow } from './db.ts';
 
 const GOOD_FOR = 2_000; // Milliseconds from the start of the search.
-const WANTED_FOR = 40_000; // Milliseconds after the last question. The waiting room sends people away for 30 seconds at most, and nobody comes back at that very moment.
+const WANTED_FOR = 70_000; // Milliseconds after the last question. The waiting room sends people away for 60 seconds at most, and nobody comes back at that very moment.
 export const MOST = 200; // Journeys.
 const TIME_FOR_A_ROUND = 500; // Milliseconds after which no further search begins.
 const REST = 10_000; // Milliseconds until a run whose search was too slow is searched again.

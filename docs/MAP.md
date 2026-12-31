@@ -170,8 +170,8 @@ sequenceDiagram
   Note over S: the saved numbers are not read yet: 503 busy
 ```
 
-The door goes on at a tenth of its speed while too many of those let in still wait for a database connection, and stops while the numbers cannot be saved. A turn stays open for a minute, and
-`busy` starts that minute anew, with a ticket that stands for a renewed turn and no longer for a number. A ticket that is wrong, too old, for another key or with a number that was never given out counts as none, and leads to a new number at the end.
+The door goes on at a tenth of its speed while too many of those let in still wait for a database connection, and stops while the numbers cannot be saved. A turn stays open for a minute and a half, and
+`busy` starts that time anew, with a ticket that stands for a renewed turn and no longer for a number. A ticket that is wrong, too old, for another key or with a number that was never given out counts as none, and leads to a new number at the end.
 
 ### Wait in line for a berth
 

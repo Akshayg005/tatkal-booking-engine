@@ -98,7 +98,7 @@ curl http://127.0.0.1:3000/bookings -H "content-type: application/json" \
   -d '{"train":"99001","date":"2030-01-01","class":"SL","from":"NDLS","to":"PRYJ","passengerName":"Asha"}'
 ```
 
-Do so until the answer is no longer `queued`. Asking more often does not help, because the people who came first go first. When it is your turn, you have a minute to
+Do so until the answer is no longer `queued`. Asking more often does not help, because the people who came first go first. When it is your turn, you have a minute and a half to
 ask. The ticket works only with its own key. Every later answer has it as well, in the header `queue-ticket`. Send the newest one whenever you repeat a request, also after `busy` or no answer. Without
 it, or when its time is over, you get a new place at the end of the line, but never a second booking. Reading, paying and cancelling need no ticket.
 
