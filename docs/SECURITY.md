@@ -1034,7 +1034,7 @@ For fixed findings, the location and evidence describe the code as it was before
   within 1.8 s. The code that stops the door is the same in `74f290c`, by reading.
 - **Attack:** Somebody waits for one turn, and then repeats the same request without a pause. As long as they go on, up to an hour, nobody new can book on any train.
 - **Suggested fix:** Not tried: let one key do only one thing at a time (the server knows the keys it is working on since `7386a53`), and let the door go on slowly instead of stopping altogether. A client with many keys needs the limit from SEC-018.
-- **Re-tested:** not yet
+- **Re-tested:** not yet. Since `634469e`, one key uses one connection for sales at most, and since `d0ee5a6` the door goes on at a tenth of its speed instead of stopping. A client with many keys is still not limited (SEC-018)
 
 ### SEC-050: on a long train, the search for "sold out" takes longer than its limit, and then nobody hears it from memory
 
@@ -1054,7 +1054,7 @@ For fixed findings, the location and evidence describe the code as it was before
   One statement searches for all watched journeys together. So if it is too slow, the answers for every journey lapse, also those of other trains. That this sends everybody back to the door was read in the code, not tried with a running server.
 - **Attack:** No attack is needed: buyers who ask for many different journeys on a long, full train are enough. The database then works on the search for most of every second, and people wait in line again only to hear "sold out".
 - **Suggested fix:** Not tried: search in small groups with a time budget for each round, beginning with the journeys asked for last. Then a slow train costs only its own answers. Or watch fewer journeys for each run.
-- **Re-tested:** not yet
+- **Re-tested:** not yet. Changed in `6753d21`: one pass over the bookings of a run answers all its journeys, and a run that is too slow no longer holds up the others
 
 <!-- Format for each finding:
 
