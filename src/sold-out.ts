@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { FREE_BERTHS, type Journey, type NewBooking } from './bookings.ts';
 
 const GOOD_FOR = 2_000; // Milliseconds from the start of the search.
-const WANTED_FOR = 30_000; // Milliseconds after the last question. The waiting room sends nobody away for longer than that.
+const WANTED_FOR = 40_000; // Milliseconds after the last question. The waiting room sends people away for 30 seconds at most, and nobody comes back at that very moment.
 export const MOST = 200; // Journeys.
 
 type Wanted = Pick<NewBooking, 'train' | 'date' | 'class' | 'from' | 'to'>;

@@ -187,11 +187,11 @@ async function setUpAgain(t: TestContext, key: string): Promise<Queued> {
 test('the server can neither lower the saved numbers, nor remove them, nor add others', async (t) => {
   const { pools: { buyers } } = await setUp(t);
   await assert.rejects(buyers.query('UPDATE waiting_room SET door = door - 1'), /never go down/);
-  for (const number of ['given', 'reserved']) await assert.rejects(buyers.query(`UPDATE waiting_room SET ${number} = ${number} - 1`), /never go down/);
+  for (const number of ['given', 'reserved', 'open_seconds']) await assert.rejects(buyers.query(`UPDATE waiting_room SET ${number} = ${number} - 1`), /never go down/);
   for (const sql of ['DELETE FROM waiting_room', 'TRUNCATE waiting_room', 'INSERT INTO waiting_room DEFAULT VALUES', 'UPDATE waiting_room SET only_row = true']) {
     await assert.rejects(buyers.query(sql), /permission denied/, sql);
   }
-  for (const change of ['door = given + 1', 'given = reserved + 1', 'reserved = 9007199254740992']) await assert.rejects(buyers.query(`UPDATE waiting_room SET ${change}`), /violates check constraint/, change);
+  for (const change of ['door = given + 1', 'given = reserved + 1', 'reserved = 9007199254740992', 'open_seconds = 9007199254740992']) await assert.rejects(buyers.query(`UPDATE waiting_room SET ${change}`), /violates check constraint/, change);
 });
 
 test('the log holds neither a ticket nor a key', async (t) => {

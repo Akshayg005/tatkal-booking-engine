@@ -74,14 +74,14 @@ test('while people ask, the server keeps the answer fresh with one search for al
   assert.deepEqual(last().places, [PLACE]);
 });
 
-test('a journey is watched until nobody has asked for 30 seconds, whatever the answer is', async () => {
+test('a journey is watched until nobody has asked for 40 seconds, whatever the answer is', async () => {
   for (const soldOut of [true, false]) {
     const { memory, learn, pass, searches, last } = open();
     learn();
     for (let i = 0; i < 29; i += 1) { pass(1_000); void memory.tick(); await last().answer(soldOut); }
     assert.equal(memory.has(JOURNEY), soldOut); // Somebody comes back after the longest pause of the waiting room.
-    for (let i = 0; i < 40; i += 1) { pass(1_000); void memory.tick(); await last().answer(soldOut); }
-    assert.equal(searches.length, 29 + 29);
+    for (let i = 0; i < 50; i += 1) { pass(1_000); void memory.tick(); await last().answer(soldOut); }
+    assert.equal(searches.length, 29 + 39);
     assert.equal(memory.size, 0);
   }
 });
@@ -230,6 +230,27 @@ test('I3: a copy of a request that is just getting a berth does not hear "sold o
   assert.equal(answers[0].json<Booking>().id, answers[1].json<Booking>().id);
 });
 
+test('I3: a request does not hear "sold out" if a copy of it got the berth while the server was looking for the key', async (t) => {
+  const { pools, buy, come, cancel, sellOut } = await setUp(t);
+  const { id } = await sellOut();
+  await cancel(id); // The berth is free again, but the memory does not know it yet.
+  const look = pools.memory.query.bind(pools.memory) as (text: string, values: unknown[]) => Promise<unknown>;
+  const [looked, held] = [Promise.withResolvers<undefined>(), Promise.withResolvers<undefined>()];
+  t.mock.method(pools.memory, 'query', async (text: string, values: unknown[]) => {
+    const found = await look(text, values);
+    if (!text.includes('unnest')) { looked.resolve(undefined); await held.promise; } // Nothing found, but the answer takes a while.
+    return found;
+  });
+  const key = randomUUID();
+  const slow = buy(key);
+  await looked.promise;
+  const copy = await come(key);
+  held.resolve(undefined);
+  const answer = await slow;
+  assert.deepEqual([copy.statusCode, answer.statusCode], [201, 201]);
+  assert.equal(answer.json<Booking>().id, copy.json<Booking>().id);
+});
+
 test('if the look for the key fails, the answer is "busy" and never "sold out"', async (t) => {
   const { pools, buy, sellOut } = await setUp(t);
   await sellOut();
@@ -239,6 +260,22 @@ test('if the look for the key fails, the answer is "busy" and never "sold out"',
   assert.deepEqual(error(waitedInVain), [503, 'busy']);
   t.mock.method(pools.memory, 'query', () => Promise.reject(new Error('the database is away')));
   assert.deepEqual(error(await buy()), [503, 'busy']);
+});
+
+test('"busy" from the look for the key keeps a place in line as it is, and renews a turn', async (t) => {
+  const { pools, buy, come, sellOut } = await setUp(t, { perSecond: 5 });
+  const [inTurn, inLine] = [randomUUID(), randomUUID()];
+  const ticketOf = ({ headers }: LightMyRequestResponse) => String(headers['queue-ticket']);
+  const turn = ticketOf(await come(inTurn, { from: 'B', to: 'C', passengerName: 'Meera', waitlist: true }));
+  await sellOut();
+  const line = await Promise.all(Array.from({ length: 20 }, () => buy(undefined, { from: 'B', to: 'C', waitlist: true })));
+  assert.ok(line.some(({ statusCode }) => statusCode === 202));
+  const place = ticketOf(await buy(inLine, { waitlist: true }));
+  t.mock.method(pools.memory, 'query', () => Promise.reject(new Error('the database is away')));
+  const answers = [await buy(inTurn, {}, turn), await buy(inLine, {}, place), await buy(undefined, {}, place)]; // The last ticket is of somebody else.
+  for (const answer of answers) assert.deepEqual(error(answer), [503, 'busy']);
+  assert.match(ticketOf(answers[0] ?? assert.fail()), /^r\d+\./);
+  assert.deepEqual(answers.slice(1).map(({ headers }) => headers['queue-ticket']), [place, undefined]);
 });
 
 test('whoever wants to wait gets a place in line, and not an answer from memory', async (t) => {

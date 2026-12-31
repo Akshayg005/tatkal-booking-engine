@@ -45,7 +45,7 @@ flowchart LR
 | What the log may contain | [logging.ts](../src/logging.ts) |
 | Booking rules and their SQL | [bookings.ts](../src/bookings.ts); the addresses are in [routes/bookings.ts](../src/routes/bookings.ts) |
 | "Sold out" from memory | [sold-out.ts](../src/sold-out.ts) remembers it for two seconds, and searches again by itself while people ask |
-| Waiting room | [waiting-room.ts](../src/waiting-room.ts) counts, and lets people in; [0015-waiting-room.sql](../migrations/0015-waiting-room.sql) keeps the numbers over a restart |
+| Waiting room | [waiting-room.ts](../src/waiting-room.ts) counts, and lets people in; [0015-waiting-room.sql](../migrations/0015-waiting-room.sql) and [0017-open-seconds.sql](../migrations/0017-open-seconds.sql) keep the numbers over a restart |
 | Payments | [payments.ts](../src/payments.ts) uses or refunds each one; [payment-signature.ts](../src/payment-signature.ts) checks who sent it, and signs what the worker sends; the address is in [routes/payments.ts](../src/routes/payments.ts) |
 | Tables, and the rule that no berth is sold twice | [0001-trains-and-bookings.sql](../migrations/0001-trains-and-bookings.sql) |
 | A cancelled booking stays cancelled (replaced in 0004, and today by the steps in 0005) | [0002-cancelled-stays-cancelled.sql](../migrations/0002-cancelled-stays-cancelled.sql) |
@@ -145,14 +145,14 @@ is it `expired`, and its berth free. Cancelling frees the berth at once. Cancell
 
 Code: [sold-out.ts](../src/sold-out.ts) comes first: whoever wants a journey that was sold out a moment ago hears it at once, takes no number, and gives up the one they have. Tests: [sold-out.test.ts](../tests/sold-out.test.ts).
 Everybody else comes to [waiting-room.ts](../src/waiting-room.ts), in front of the flow above. Tests: [waiting-room.test.ts](../tests/waiting-room.test.ts) with a clock of its own, and
-[queue.test.ts](../tests/queue.test.ts) and [adversarial/waiting-room.test.ts](../tests/adversarial/waiting-room.test.ts) through the server.
+[queue.test.ts](../tests/queue.test.ts), [adversarial/waiting-room.test.ts](../tests/adversarial/waiting-room.test.ts) and [adversarial/renewed-turn.test.ts](../tests/adversarial/renewed-turn.test.ts) through the server.
 
 ```mermaid
 sequenceDiagram
   participant C as Client
   participant S as Server
   participant D as PostgreSQL
-  Note over S,D: once a second: save how far the door is, and<br/>which numbers may be given out until the next save
+  Note over S,D: once a second: save how far the door is, which numbers may be<br/>given out until the next save, and how long the door has been open
   C->>S: POST /bookings (Idempotency-Key)
   alt nobody is waiting, and the door is open
     Note over S: go on at once: look for a berth
@@ -169,7 +169,7 @@ sequenceDiagram
 ```
 
 The door stops while too many of those let in still wait for a database connection, and while the numbers cannot be saved. A turn stays open for a minute, and
-`busy` starts that minute anew. A ticket that is wrong, too old, for another key or with a number that was never given out counts as none, and leads to a new number at the end.
+`busy` starts that minute anew, with a ticket that stands for a renewed turn and no longer for a number. A ticket that is wrong, too old, for another key or with a number that was never given out counts as none, and leads to a new number at the end.
 
 ### Wait in line for a berth
 

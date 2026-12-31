@@ -11,7 +11,7 @@ const PER_SECOND = 10;
 const SECRET = 'only-for-the-tests';
 
 /** A room with a clock that only the test moves, and a store that only the test can break. */
-async function open(store: Numbers = { door: 0, given: 0, reserved: 0 }, { secret = SECRET, away = false } = {}) {
+async function open(store: Numbers = { door: 0, given: 0, reserved: 0, openSeconds: 0 }, { secret = SECRET, away = false } = {}) {
   let now = 1_800_000_000_000;
   const state = { away, busy: false, saves: 0 };
   const answer = <T>(value: () => T) => state.away ? Promise.reject(new Error('the database is away')) : Promise.resolve(value());
@@ -223,12 +223,12 @@ test('after a crash, tickets keep their order, and no number is given out twice'
 });
 
 test('after a restart, the first buyer does not wait for numbers that nobody has, not even for a moment', async () => {
-  const { room } = await open({ door: 300, given: 300, reserved: 900 });
+  const { room } = await open({ door: 300, given: 300, reserved: 900, openSeconds: 0 });
   assert.equal((await ask(room, person())).turn, true);
 });
 
 test('after a crash, numbers that nobody has do not count as people', async () => {
-  const { room, pass } = await open({ door: 300, given: 350, reserved: 900 });
+  const { room, pass } = await open({ door: 300, given: 350, reserved: 900, openSeconds: 0 });
   const [first, second] = [person(), person()];
   const { key } = person(); // Came in the last second before the crash, and gives the number up: the door jumps over it anyway.
   room.leave(key, `500.${signMessage('queue', SECRET, `500.${key}`, 1_800_000_000)}`);
@@ -306,7 +306,7 @@ for (const people of [1, 100]) {
     await pass(70); // A quiet minute, in which the door has not moved either.
     const crowd = await join(room, people);
     if (people > 1) await pass(people / PER_SECOND + 1); // One alone walks straight in, and hears "busy" before the door is saved.
-    const before = room.numbers().given;
+    const before = { ...room.numbers(), saves: state.saves };
     for (let second = 0; second < 150; second += 1) {
       for (const who of crowd) {
         const { ticket } = await room.ask(who.key, who.ticket);
@@ -318,7 +318,8 @@ for (const people of [1, 100]) {
     const silent = nth(crowd, 0);
     const late = await join(room, 1); // Nobody waits, so whoever comes now walks straight in.
     assert.ok(late[0]?.ticket !== undefined && (await ask(room, nth(late, 0))).turn);
-    assert.ok(room.numbers().given <= before + 160, `${room.numbers().given - before} numbers for 150 seconds, but one a second is enough`);
+    if (people === 1) assert.equal(room.numbers().given, before.given + 1, 'renewed turns use up no numbers');
+    assert.ok(state.saves - before.saves <= 155, `${state.saves - before.saves} saves in 150 seconds`);
     await pass(3);
     const { saves } = state;
     await pass(70);
@@ -329,35 +330,110 @@ for (const people of [1, 100]) {
   });
 }
 
-test('the door does not move on for a renewed turn to a number that is not saved as taken yet', async () => {
-  let now = 1_800_000_000_000;
-  let stuck = false;
-  const store: Numbers = { door: 0, given: 0, reserved: 0 };
-  const room = new WaitingRoom({
-    perSecond: PER_SECOND, secret: SECRET, isBusy: () => false, now: () => now, load: () => Promise.resolve({ ...store }),
-    save: (numbers) => stuck ? new Promise(() => undefined) : Promise.resolve(Object.assign(store, numbers)),
-  });
-  await room.tick();
-  stuck = true; // The save takes long, but has not failed.
-  const crowd = await join(room, store.reserved);
-  for (let i = 0; i < 50; i += 1) {
-    now += 100;
-    void room.tick();
-    for (const who of crowd) room.renew(who.key, who.ticket ?? '');
+test('a turn renewed with "busy" lasts for 60 open seconds, whatever the pause between two questions is', async () => {
+  for (const pause of [1, 29.5, 31, 45, 58, 59.5]) {
+    const { room, pass } = await open();
+    await pass(70);
+    const [who = person()] = await join(room, 1);
+    for (let time = 1; time <= 5; time += 1) {
+      const renewed = room.renew(who.key, who.ticket ?? '');
+      await pass(pause);
+      const answer = await room.ask(who.key, renewed);
+      assert.deepEqual([answer.turn, answer.ticket], [true, renewed], `"busy" number ${time}, then a pause of ${pause} seconds`);
+      who.ticket = renewed;
+    }
+    await pass(62 - pause);
+    assert.notEqual((await room.ask(who.key, who.ticket)).ticket, who.ticket, 'it must end after its minute');
   }
-  assert.deepEqual([room.numbers().door, room.numbers().given], [store.reserved, store.reserved]);
 });
 
-test('a turn renewed with "busy" is still a turn after a crash, also if the door had just jumped over numbers that nobody has', async () => {
-  const first = await open({ door: 300, given: 354, reserved: 900 }); // A crash has just left 546 numbers that nobody has.
-  const { key } = person();
-  const ticket = `345.${signMessage('queue', SECRET, `345.${key}`, 1_800_000_000)}`;
+test('seconds in which the door is stopped do not count for a renewed turn either, but the hour does', async () => {
+  const { room, state, pass, moveClock } = await open();
+  const [who = person()] = await join(room, 1);
+  const renewed = room.renew(who.key, who.ticket ?? '');
+  state.busy = true;
+  await pass(300);
+  assert.equal((await room.ask(who.key, renewed)).turn, true);
+  moveClock(3_310_000);
+  assert.equal((await room.ask(who.key, renewed)).turn, false);
+});
+
+test('a turn renewed with "busy" outlives two crashes, also right after a jump over numbers that nobody has, and lasts hardly longer through that', async () => {
+  const first = await open({ door: 300, given: 354, reserved: 900, openSeconds: 5_000 }); // A crash has just left 546 numbers that nobody has.
+  const old = person();
+  old.ticket = `345.${signMessage('queue', SECRET, `345.${old.key}`, 1_800_000_000)}`;
   while (first.room.numbers().door < 900) await first.pass(0.1);
   assert.ok(first.store.door <= 354, 'this test needs a door that has jumped since the last save');
-  assert.equal((await first.room.ask(key, ticket)).turn, true);
-  const renewed = first.room.renew(key, ticket);
-  const second = await open({ ...first.store });
-  assert.equal((await second.room.ask(key, renewed)).turn, true);
+  const fresh = person();
+  while (!(await ask(first.room, fresh)).turn) await first.pass(0.1); // Walks in just after the jump.
+  const unlucky = [old, fresh];
+  let server = first;
+  for (let crash = 1; crash <= 2; crash += 1) {
+    for (const who of unlucky) who.ticket = server.room.renew(who.key, who.ticket ?? '');
+    server = await open({ ...server.store });
+    assert.ok(server.room.numbers().openSeconds >= 5_000, 'the count must go on where it was, or a turn would last for ever');
+    for (const who of unlucky) assert.equal((await server.room.ask(who.key, who.ticket)).ticket, who.ticket, `crash ${crash}`);
+  }
+  await server.pass(58);
+  for (const who of unlucky) assert.equal((await server.room.ask(who.key, who.ticket)).turn, true);
+  await server.pass(5);
+  for (const who of unlucky) assert.notEqual((await server.room.ask(who.key, who.ticket)).ticket, who.ticket);
+});
+
+test('the count of open seconds is saved within about a second of a renewal', async () => {
+  const { room, store, pass } = await open();
+  await pass(100); // Nothing to save meanwhile.
+  const [who = person()] = await join(room, 1);
+  await pass(20);
+  room.renew(who.key, who.ticket ?? '');
+  const renewedAt = room.numbers().openSeconds;
+  assert.ok(renewedAt >= 119 && store.openSeconds < renewedAt, 'this test needs a saved count that is behind');
+  await pass(1.1);
+  assert.ok(store.openSeconds >= renewedAt, `${store.openSeconds} is saved, but a turn was renewed at ${renewedAt}`);
+});
+
+test('a renewed turn is no place in line and cannot empty a number, a number is no renewed turn, and an emptied number cannot be renewed', async () => {
+  const { room, pass } = await open();
+  const crowd = await join(room, 100);
+  await pass(3);
+  const [inside, waiting] = [nth(crowd, 5), nth(crowd, 60)];
+  const renewed = room.renew(inside.key, inside.ticket ?? '');
+  assert.match(renewed, /^r3\./);
+  const { door, given } = room.numbers();
+  for (const [name, key, ticket] of [
+    ['a renewed turn used as a number', inside.key, renewed.slice(1)], ['a number used as a renewed turn', waiting.key, `r${waiting.ticket ?? ''}`], ['of somebody else', waiting.key, renewed],
+    ['another second', inside.key, renewed.replace(/^r\d+/, 'r4')], ['signed as a number', inside.key, `r3.${signMessage('queue', SECRET, `3.${inside.key}`, 1_800_000_000)}`],
+  ] as const) {
+    room.leave(key, ticket);
+    assert.equal(room.knows(key, ticket), false, name);
+    assert.equal(room.renew(key, ticket), ticket, name);
+  }
+  room.leave(inside.key, renewed);
+  assert.equal((await room.ask(inside.key, renewed)).turn, true);
+  const last = await ask(room, nth(crowd, 99));
+  assert.ok(!last.turn && last.ahead === given - door - 1, 'nobody has left the line');
+
+  room.leave(waiting.key, waiting.ticket);
+  await pass(6);
+  assert.ok(room.numbers().door > 61);
+  assert.equal(room.renew(waiting.key, waiting.ticket ?? ''), waiting.ticket);
+  assert.equal((await room.ask(waiting.key, waiting.ticket)).turn, false);
+});
+
+test('people who keep renewing their turns let nobody else in faster or slower', async () => {
+  const { room, pass } = await open();
+  const crowd = await join(room, 900);
+  await pass(5);
+  const unlucky = crowd.slice(0, 40);
+  for (let second = 0; second < 80; second += 1) {
+    const { door, given } = room.numbers();
+    for (const who of unlucky) {
+      assert.equal((await ask(room, who)).turn, true);
+      who.ticket = room.renew(who.key, who.ticket ?? '');
+    }
+    await pass(1);
+    assert.deepEqual([room.numbers().door, room.numbers().given], [door + PER_SECOND, given]);
+  }
 });
 
 test('no number is given out that is not saved as taken yet, and who gets none hears "busy"', async () => {

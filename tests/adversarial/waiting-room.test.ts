@@ -40,7 +40,7 @@ async function openServer(t: TestContext, perSecond: number, berths = 50) {
 }
 
 /** A room in invented time. Saves always work. A second one with the same numbers is the server after a crash. */
-function open(store: Numbers = { door: 0, given: 0, reserved: 0 }, clock = { now: 1_800_000_000_000 }) {
+function open(store: Numbers = { door: 0, given: 0, reserved: 0, openSeconds: 0 }, clock = { now: 1_800_000_000_000 }) {
   const room = new WaitingRoom({
     perSecond: 100, secret: QUEUE_SECRET, now: () => clock.now, isBusy: () => false,
     load: () => Promise.resolve({ ...store }), save: (numbers) => Promise.resolve(Object.assign(store, numbers)),
@@ -95,11 +95,17 @@ async function whileFull<T>(pool: Pool, work: () => Promise<T>): Promise<T> {
   const taken = await Promise.all(Array.from({ length: pool.options.max }, () => pool.connect()));
   return work().finally(() => { taken.forEach((client) => { client.release(); }); });
 }
-const numberOn = (answer: LightMyRequestResponse) => {
+const ticketOf = (answer: LightMyRequestResponse) => {
   const ticket = answer.headers['queue-ticket'];
   assert.ok(typeof ticket === 'string', `${answer.statusCode} without a ticket: ${answer.body}`);
-  return Number(ticket.split('.')[0]);
+  return ticket;
 };
+const numberOn = (answer: LightMyRequestResponse) => {
+  const number = Number(ticketOf(answer).split('.')[0]);
+  assert.ok(Number.isSafeInteger(number), `no number: ${ticketOf(answer)}`);
+  return number;
+};
+const RENEWED = /^r\d+\./; // A renewed turn has no number in line.
 
 test('every answer to somebody who has a number carries their ticket, and a request that is refused as wrong or answered from memory carries none', { timeout: 20_000 }, async (t) => {
   const { pools, buy } = await openServer(t, 5, 1);
@@ -125,7 +131,9 @@ test('every answer to somebody who has a number carries their ticket, and a requ
   answers.push(...await Promise.all([buyTheRest(), buyTheRest()]));
   assert.deepEqual(answers.slice(0, 5).map(({ statusCode }) => statusCode), [201, 422, 409, 503, 500]);
   assert.ok(answers.some(({ statusCode }) => statusCode === 202));
-  assert.equal(new Set(answers.map(numberOn)).size, answers.length, 'everybody must have a number of their own');
+  const withNumber = answers.filter(({ statusCode }) => statusCode !== 503);
+  assert.equal(new Set(withNumber.map(numberOn)).size, answers.length - 1, 'everybody must have a number of their own');
+  assert.ok(answers.filter(({ statusCode }) => statusCode === 503).every((answer) => RENEWED.test(ticketOf(answer))));
   const queued = answers.find(({ statusCode }) => statusCode === 202);
   assert.equal(queued?.headers['queue-ticket'], queued?.json<{ ticket: string }>().ticket);
 });
@@ -139,15 +147,16 @@ test('"busy" starts the minute of a turn anew, also for whoever wants to join a 
   const key = randomUUID();
   const first = await buy(key);
   assert.equal(first.statusCode, 409);
-  for (let i = 0; i < 3; i += 1) { await sleep(500); await buy(undefined, undefined, { from: 'B', to: 'C', waitlist: true }); } // The door moves on.
   for (const [change, statusCode] of [[{}, 201], [{ passengerName: 'Meera' }, 422]] as const) {
     const again = await buy(owner, sold.headers['queue-ticket'], change);
     assert.deepEqual([again.statusCode, numberOn(again)], [statusCode, numberOn(sold)]);
   }
-  await sleep(1_200); // The renewed ticket has the number of the saved door, and the door is saved once a second.
   const busy = await whileFull(pools.joining, () => buy(key, first.headers['queue-ticket'], { waitlist: true }));
   assert.equal(busy.statusCode, 503);
-  assert.ok(numberOn(busy) >= numberOn(first) + 3, 'the turn must count from now on');
+  assert.match(ticketOf(busy), RENEWED);
+  await sleep(1_200);
+  const later = await whileFull(pools.joining, () => buy(key, ticketOf(busy), { waitlist: true }));
+  assert.ok(Number(/\d+/.exec(ticketOf(later))?.[0]) > Number(/\d+/.exec(ticketOf(busy))?.[0]), 'the turn must count from now on');
   assert.equal((await buy(key, busy.headers['queue-ticket'], { waitlist: true })).statusCode, 201);
 });
 

@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-/** What is signed: a payment message to our server, a job that our worker sends out, or a ticket for the waiting room. Part of the proof, so that one never passes for the other. */
-type Purpose = 'payment' | 'job' | 'queue';
+/** What is signed: a payment message to our server, a job that our worker sends out, a place in the waiting room, or a turn there that was renewed. Part of the proof, so that one never passes for the other. */
+type Purpose = 'payment' | 'job' | 'queue' | 'turn';
 
 const MAX_AGE = 300; // Seconds. An old message that somebody recorded is worth nothing. Tickets have a limit of their own.
 

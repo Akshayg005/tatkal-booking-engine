@@ -115,9 +115,10 @@ export async function keepOpen(pools: Pools): Promise<void> {
 /** Refuses a request at once if this many are waiting for a connection already. Joining them would only make everybody wait longer. */
 export function refuseWhenBusy(pool: ImpatientPool, most = 50): preHandlerHookHandler {
   return (_request, _reply, done) => {
-    done(pool.waiting >= most ? new Busy() : undefined);
+    done(isCrowded(pool, most) ? new Busy() : undefined);
   };
 }
+export const isCrowded = (pool: ImpatientPool, most = 50): boolean => pool.waiting >= most;
 
 /** An "error" event that nobody listens to stops the whole process, so listen on every connection. */
 export function surviveLostConnections(pool: Pool, tell: (reason: string) => void): void {

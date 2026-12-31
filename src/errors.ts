@@ -23,7 +23,8 @@ export function addErrorHandling(app: FastifyInstance): void {
     }
     if (error instanceof Busy) { // Nothing was done, so the request can be sent again.
       request.log.info('too busy');
-      if (reply.ticketIfBusy !== undefined) reply.header(TICKET, reply.ticketIfBusy); // Their turn starts anew, because it was not their fault.
+      const ticket = reply.ticketIfBusy?.();
+      if (ticket !== undefined) reply.header(TICKET, ticket); // If it was their turn, its minute starts anew, because it was not their fault.
       return reply.code(503).header('retry-after', '1').send({ error: 'busy', message: 'Too many requests at the moment. Please send the same request again in a second, with the same key, and with the newest queue-ticket if you have one.' });
     }
     // The connection broke while we were reading the request, so there is nobody left to answer.

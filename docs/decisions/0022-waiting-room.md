@@ -31,7 +31,7 @@ What happens to `POST /bookings`, in this order:
    Somebody new hears `queued` meanwhile, not `busy`.
 
 **Every answer carries the ticket,** in the header `queue-ticket`, from the moment a request has a number: also `201`, `409`, `422`, `500` and `503`, and also for somebody who walked straight in. Otherwise whoever
-walks straight in and then hears `busy` would come back without a number, and end up behind everybody who came later. Only a request that is refused as wrong (`400`) or answered from memory (`409` with `sold_out`, 0023) has no number and no ticket.
+walks straight in and then hears `busy` would come back without a number, and end up behind everybody who came later. Only a request that is refused as wrong (`400`) or answered from memory (`409` with `sold_out`, 0023) gets no ticket, and neither does somebody new who hears `busy` before they have a number.
 
 - **Fairness:** first come, first served, by the moment the request reached the server. Asking more often does not help. A turn stays open for a minute after it has
   come, so that nobody can collect numbers now and use them all later. Then a new number is needed.
@@ -46,8 +46,8 @@ walks straight in and then hears `busy` would come back without a number, and en
 - **The ticket is signed,** with a secret that has its own setting and its own purpose in the signature, like those for payments and jobs (0017). It holds the number and the time it was given
   out, and the signature covers the key as well. So it can be neither made up nor shared, and it says nothing about the booking. The server remembers no people, only a few numbers, and one bit for each number
   in line that has become empty. 100,000 people waiting cost it a few kilobytes. A ticket that is wrong or too old counts as none: a new number at the end of the line, not an error.
-- **After a restart** the numbers go on where they were. Once a second, the server saves the door number, the last number given out, and a higher one that it will not pass until the
-  next save. So tickets stay good and keep their order, and at most a second of progress is lost.
+- **After a restart** the numbers go on where they were. Once a second, the server saves the door number, the last number given out, a higher one that it will not pass until the
+  next save, and for how many seconds the door has been open so far. So tickets stay good and keep their order, and at most a second of progress is lost.
 - **If the database is away for a moment,** the door stops, and people keep waiting instead of failing.
 - **Only holds go through the room.** Payments, cancelling, reading and `/health` do not, and have database connections of their own (0024).
 - The rate comes from the saturation curve: clearly below the point where answers get slow. Whoever wants the waitlist goes through the room as well, and joining a line costs the database more than
@@ -56,7 +56,7 @@ walks straight in and then hears `busy` would come back without a number, and en
 ### Details that the tests hold on to
 
 - **When a turn is over.** The server keeps its door number of each of the last 60 seconds. A turn is over if the door had passed the number 60 seconds ago. Only seconds in which the door was
-  open count, because a door that stops for longer than a minute would otherwise cost everybody the turn they could not use.
+  open count, because a door that stops for longer than a minute would otherwise cost everybody the turn they could not use. When nobody comes for a while, the door stands still, and the turn of whoever came last stays open for that much longer.
 - **No ticket lasts longer than an hour,** whatever the door does. Otherwise a door that keeps stopping would keep a turn open for ever. 100,000 people at 100 a second need 17 minutes, so an hour leaves
   plenty. A line of more than 360,000 people would need a higher rate, or a longer limit.
 - **No number before the saved ones are read.** A server that starts while the database is away would begin at 0 again, and give the numbers of old tickets to new people. So until then everybody hears
@@ -78,20 +78,20 @@ walks straight in and then hears `busy` would come back without a number, and en
     Whoever asks again with it gets a new number at the end of the line, unless the answer is "sold out" once more.
   - Empty numbers do not count in `ahead` and `askAgainInSeconds`.
   - The marks are only in memory. After a restart, the door walks past these numbers at its usual speed. Nobody loses a place through that. Whoever has not left yet can still empty a number from before the restart.
-  - A renewed ticket (see "Whoever hears `busy`") cannot empty the number of somebody else, because its number is never beyond the door, not even after a crash.
+  - A renewed turn (see "Whoever hears `busy`") has no number, so it can neither empty one nor stand in line with it.
 - **Skipped numbers are nobody,** so they do not count in `ahead` and `askAgainInSeconds`. Otherwise the first new buyer after a crash would stay away far longer than the real line takes, and people who came later would get in first.
 - **The reserve shrinks when it is quiet.** The saved numbers cannot go down, so the server's own numbers go up instead: when nobody waits and the reserve is more than four seconds' worth, the last number and
   the door move up together until one second's worth is left. While people wait it cannot shrink, because the numbers in between would then stand in their line.
 - **Whoever hears `busy` keeps their turn.** Joining a waitlist does not stop the door, so without this, somebody could hear `busy` for a minute, lose the turn and start again at the end, through no
-  fault of their own. So the ticket on a `busy` answer starts the minute anew: it has the number of the saved door, and the time of the first ticket. So it still ends after an hour, and it is given only
-  with `busy`, or a turn could be kept open by asking again and again. If many keep trying, their searches for a berth fill the connections for sales, and that stops the door.
-  - **The saved door, not the present one.** They are at most about a second apart, so the new minute may be a second short. In return, a crash cannot take the turn away: the door is never behind its saved number afterwards. With the
-    number of the present door, somebody could stand in line again. In invented time, at 100 a second, that cost 9 seconds after a crowd of 500, and 186 seconds after a crowd of 2,000, if a second crash came within
-    a second after the door had jumped over the unused reserve.
-  - **The door moves on for a renewed turn.** When nobody new comes, the door stands still, and a ticket renewed now would have the same number as one from a minute ago. The first version called it over after 61 seconds, and with 1,000 people
-    who kept hearing `busy`, somebody had up to 989 of them ahead again. So while nobody waits, the door and the last number move up together by one, once in each second in which a turn was renewed. Nobody has that number, and nobody waits
-    longer because of it. The server renews the ticket in advance, for every turn. So after a sale at a quiet time it saves its numbers once more, and then no more.
-  - A time of renewal on the ticket, instead of a number, was the other choice. But only seconds in which the door is open may count, so the server would have to know when it was open, also from before a crash. The number says that already.
+  fault of their own. So a `busy` answer in somebody's turn carries a ticket of another kind: a **renewed turn**. It is good for 60 more open seconds, and has the time of the first ticket, so it still ends after an hour. It is given
+  only with `busy`, or a turn could be kept open by asking again and again. If many keep trying, their searches for a berth fill the connections for sales, and that stops the door. "Busy" from the look before the door (0023) keeps a turn in the same way.
+  - **It counts open seconds, and not numbers.** The server counts the seconds in which its door was open, and saves that count with its numbers. A renewed turn says at which open second it was given. It is signed as a kind of its own, so it can never pass for
+    a number in line, or a number for it. When it is over, it counts as no ticket.
+  - **Not a number, as in the first versions.** They gave the renewed ticket the number at which the door was. But a number says when only as long as the door moves, and it can mean somebody. So the turn was lost when nobody new came
+    for a minute, when a second crash put the door back, and when the person at whose number the door had stopped left the line. Each repair led to the next gap. Now nothing that happens in line can touch a renewed turn.
+  - **After a crash,** the saved count is about a second behind the renewed turns that were given out, or a little more if a save was slow. That makes a turn a little longer, never shorter. The count is saved within about a second of each renewal, and otherwise only together
+    with the numbers, because a quiet server should not write once a second for ever. So after a quiet time and a crash, a renewed turn that was over may be good for one more minute. The same holds for every other turn: a server that has just started does not know how long ago
+    the door passed a number. The hour ends both.
 - **The saved numbers only go up.** `booking_app` has no right to lower them or to remove them.
 - **A database connection of its own** saves the numbers, with a limit of half a second. So a save that hangs cannot make `/health` fail, and a slow `/health` cannot use up the reserve.
 - **What stops the door:** as many sales waiting for a connection as there are connections for sales. People who join a waitlist do not stop it: one slow line would then stop the sales of all trains.
@@ -105,7 +105,7 @@ because it keeps the numbers in memory and would write them again. Before the la
 
 ```sh
 docker compose stop app
-docker compose exec db psql -U booking -d booking -c "ALTER TABLE waiting_room DISABLE TRIGGER only_upwards; UPDATE waiting_room SET door = 0, given = 0, reserved = 0; ALTER TABLE waiting_room ENABLE TRIGGER only_upwards;"
+docker compose exec db psql -U booking -d booking -c "ALTER TABLE waiting_room DISABLE TRIGGER only_upwards; UPDATE waiting_room SET door = 0, given = 0, reserved = 0, open_seconds = 0; ALTER TABLE waiting_room ENABLE TRIGGER only_upwards;"
 docker compose up --detach app
 ```
 

@@ -31,8 +31,10 @@ is nobody to share the answers with.
 - **Nobody is told "sold out" who has a booking.** A repeat after a lost answer must get its booking (I3). So before the answer from memory, the server
   asks the database for that one key. That is one look into an index, far cheaper than the search for a berth. Whoever has a booking with this key goes the usual way, through the door.
   If the look cannot be done in time, the answer is `busy`, never "sold out".
-- **Nor whose booking is just being made.** If a connection breaks, a phone sends its request again at once, while the server may still be working on the first copy. So the server knows the keys it is working on, and such a copy goes the usual way too.
-  One case is left, and it is very rare: the first copy is held up on the network, and arrives after the second one has heard "sold out". Then a berth is held that its buyer does not know of, until the hold ends or they ask again with the same key.
+- **Nor whose booking is just being made.** If a connection breaks, a phone sends its request again at once, while the server may still be working on the first copy. So the server knows the key of every request that it is working on, from the
+  moment it arrives until its answer is ready, also while it is held up at the door. If another copy is there, or comes while the server looks for the key in the database, the request goes the usual way too.
+  Two cases are left, and both are very rare: the first copy is held up on the network, and arrives after the second one has heard "sold out". Or the server gave up on the first copy because the database was too slow, and the database saves its booking
+  a moment later. Then a berth is held that its buyer does not know of, until the hold ends or they ask again with the same key.
 - **Whoever wants to wait for a berth** goes on to the door and the waitlist (0020), and gets no answer from memory.
 
 ### How the memory stays fresh
@@ -41,7 +43,7 @@ is nobody to share the answers with.
   If this were left to the buyers, the memory would lapse whenever there is a line, because the next buyer for this journey may stand behind thousands.
 - **The answer can change in both directions.** If the search finds a free berth, people go through the door again. The server keeps watching, and may find a second later that the berth is gone.
 - **An answer is good for 2 seconds,** counted from the START of its search, because a berth may become free while the search runs. If a search hangs or fails, the old answer lapses, and people go through the door.
-- **It stops** when nobody has asked about the journey for 30 seconds. That is the longest pause that the waiting room tells people to make, so whoever comes back after it finds the journey still watched.
+- **It stops** when nobody has asked about the journey for 40 seconds. The longest pause that the waiting room tells people to make is 30 seconds, and nobody comes back at that very moment. So whoever does as told finds the journey still watched.
 - **At most 200 journeys** are watched. A train with ten stops has 45 in each class. Beyond that, the one that nobody has asked about for the longest time is forgotten, and its buyers go through the door. So nobody can push out a popular
   journey by asking for many others. Watching all 45 journeys of a full class costs the database about 26 milliseconds each second, and 200 of them about an eighth of a second. (Tried on a train with 576 berths, on a laptop that was doing other work too.)
   Only searches for trains and stations that exist can find nothing, so made-up ones never get in.
