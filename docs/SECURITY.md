@@ -97,6 +97,15 @@ What reading showed:
 - The checks that moved into the handler still run after validation, in the same order, with the same limit of 50 waiting sales.
 - Not measured: the looks for keys in a real rush on a sold-out train, and the marks for empty numbers while the door is stopped for long.
 
+Twenty-second audit: 2026-12-31, on commits `6753d21` to `793847b` (one pass for all sold-out journeys of a run, `busy` for a statement over its limit, one booking for all copies of a request, a slow door instead of a shut one), against `03bbe40`, with a server and a PostgreSQL container of its own. It re-tested SEC-049 (fixed for one key) and SEC-050 (fixed),
+read SEC-048 again, and added SEC-051.
+- **Copies with the same key, tried:** 40 times, two equal requests and one with another passenger's name were sent at the same moment. The one with the other name never got an id: it heard `key_reused` 38 times and `queued` twice. By reading, sharing an answer shows nothing that asking a moment later would not: whoever has the key and all details, the name included, gets the
+  booking, as before (SEC-025).
+- **Can a shared try be kept hanging?** With the whole table locked, 8 copies that shared one try waited 1.2 s. By reading, they use one connection together, the limits in `book()` end every try in under 5 s, and a client has no way to make one slower for others, because only its own key shares it. The number of waiting copies has no limit of its own: they no longer count among the 50 waiting sales.
+  Comparing is cheap: 20,000 copies took 22 ms.
+- **A small gap, no finding:** those 8 copies heard 500 instead of `busy` or `just_sold`. `hasBooking()` at the end of `book()` runs with the limit of 200 ms for locks, and nobody catches that error (55P03). It needs a lock on the whole table, such as a migration takes. Nothing was saved, and a repeat is safe.
+- **`busy` at the time limit (57014), tried:** with the table locked, a payment, a read and a cancellation heard 503 after 2.0 s, and `/health` stayed ok. The same payment, sent again afterwards, was used and confirmed its booking. Whoever repeats costs one connection for at most 2 s each time, as with the 500 before. What it hides is SEC-051.
+
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -1015,31 +1024,41 @@ For fixed findings, the location and evidence describe the code as it was before
 ### SEC-048: a few seconds of requests with new keys make everybody else wait for minutes
 
 - **Severity:** Medium (High once deployed)
-- **Status:** open
+- **Status:** open (a known limit in 0022 until sign-in, Gate 6)
 - **Location:** `src/waiting-room.ts`, `#answer`: every request without a ticket gets the next number
 - **Evidence:** Measured on `7189f7f` on 2026-12-30, with a door of 100 a second. One client sent bookings with new keys for a train that does not exist, 8 s over 1 connection and 8 s over 20. The next person had 34,913 people ahead, which is about 6 minutes, and heard `queued`. After a restart of the
   server it was 40,011, because the numbers are saved. On the version without the room (`33405fd`), everybody was answered at once during the same kind of flood and after it. On `9b7f190`, one client got about 46,000 numbers in about 9 s. The versions after that were only read: numbers whose owner hears "sold out" are skipped now, but
   those of a client that never comes back are not.
 - **Attack:** One client takes tens of thousands of numbers just before the sale and never uses them. Everybody who comes later, for any train, stands behind them.
 - **Suggested fix:** Limit how many numbers one client can take (needs SEC-015 or sign-in, like SEC-018). Not tried: check that the train and date exist before giving out a number, and a line for each train run, so that at least other trains are not affected.
-- **Re-tested:** not yet
+- **Re-tested:** 2026-12-31, twenty-second audit, on `793847b`, read, not tried: every request without a good ticket still gets the next number, also a second one with the same key. While the sales are busy the door goes at a tenth of its speed, so the same number of taken places then costs everybody up to ten times as long.
 
 ### SEC-049: one client whose turn has come can keep the door shut for everybody
 
-- **Severity:** Medium (High once deployed)
-- **Status:** open
+- **Severity:** Low (Medium once deployed). It was Medium (High once deployed) before `634469e` and `d0ee5a6`
+- **Status:** open (fixed for one key; many keys can still slow the door down)
 - **Location:** `src/waiting-room.ts`, `isBusy` in `openWaitingRoom()` and `#isOpen()`
 - **Evidence:** Measured on `7189f7f` on 2026-12-30. One client repeated its own, already answered booking with one good ticket over 24 connections. In 90 s the door did not move once, and a newcomer who asked each second heard `queued` 90 times. They got in 107 ms after it stopped. With 16 connections the door still moved. The minute of a
   turn counts only seconds in which the door is open, so the turn did not end; with a clock of its own, it lasted almost the full hour. Without the room, the same 24 connections cost newcomers at most 52 ms. A related result: turns can be collected. 2,990 of them, gathered in about half a minute, were used at one moment; 509 were served and 2,481 heard `busy`,
   within 1.8 s. The code that stops the door is the same in `74f290c`, by reading.
 - **Attack:** Somebody waits for one turn, and then repeats the same request without a pause. As long as they go on, up to an hour, nobody new can book on any train.
 - **Suggested fix:** Not tried: let one key do only one thing at a time (the server knows the keys it is working on since `7386a53`), and let the door go on slowly instead of stopping altogether. A client with many keys needs the limit from SEC-018.
-- **Re-tested:** not yet. Since `634469e`, one key uses one connection for sales at most, and since `d0ee5a6` the door goes on at a tenth of its speed instead of stopping. A client with many keys is still not limited (SEC-018)
+- **Re-tested:** 2026-12-31, twenty-second audit, on `793847b`, with a server of its own and a door of 100 a second. For 14 s, five newcomers a second asked for a berth on a quiet train, while one client repeated bookings that it already had:
+
+  | The one client | Newcomers wait, median / longest | What they heard first |
+  |---|---|---|
+  | nothing | 11 ms / 51 ms | a berth |
+  | 1 key, 24 connections (the case above) | 14 ms / 63 ms | a berth |
+  | 24 keys, 1 connection each | 300 ms / 372 ms | `queued` once |
+  | 60 keys, 1 connection each | 1.4 s / 5.7 s | `queued` once, then `busy`, 346 times in all |
+
+  All 277 newcomers got their berth. So one key no longer slows anybody down, and the door is never shut. With only five newcomers a second, no line formed in front of the slow door. In a rush it would, and the wait could be ten times as long: that was read, not tried. A client with many keys needs the limit from SEC-018.
+  Turns collected on purpose were not part of this audit.
 
 ### SEC-050: on a long train, the search for "sold out" takes longer than its limit, and then nobody hears it from memory
 
 - **Severity:** Low (Medium once deployed)
-- **Status:** open
+- **Status:** fixed
 - **Location:** `src/sold-out.ts`, `findSoldOut` and `MOST`; `src/db.ts`, the pool `memory` (limit of 1 s for a statement)
 - **Evidence:** Measured with the search from `74f290c`, on a class of 576 berths, with nothing else to do in that database. The record 0023 expects about an eighth of a second for 200 journeys.
 
@@ -1054,7 +1073,21 @@ For fixed findings, the location and evidence describe the code as it was before
   One statement searches for all watched journeys together. So if it is too slow, the answers for every journey lapse, also those of other trains. That this sends everybody back to the door was read in the code, not tried with a running server.
 - **Attack:** No attack is needed: buyers who ask for many different journeys on a long, full train are enough. The database then works on the search for most of every second, and people wait in line again only to hear "sold out".
 - **Suggested fix:** Not tried: search in small groups with a time budget for each round, beginning with the journeys asked for last. Then a slow train costs only its own answers. Or watch fewer journeys for each run.
-- **Re-tested:** not yet. Changed in `6753d21`: one pass over the bookings of a run answers all its journeys, and a run that is too slow no longer holds up the others
+- **Re-tested:** 2026-12-31, twenty-second audit, on `793847b`, fixed by `6753d21`. The cases of the table, 9 times each, on a laptop that was also doing other work: 200 journeys took 17 ms (10 stops, whole journeys), 37 ms (10 stops, every part by itself) and 24 ms (60 stops, every part by itself); the slowest was 62 ms. With
+  60 stops and half of the parts sold at random it was 75 ms, slowest 148 ms. Far beyond a real train (100 stops, 3,000 berths in one class, 148,524 bookings) it was 407 ms, slowest 478 ms. Nothing reached the limit.
+  - **One run that is too slow, beside three others:** its real statement was made to sleep past the limit. In 45 s, the others were answered from memory 97% of the time. They had one gap of 1.1 s, when the run was slow for the first time, and then gaps of 31 and 46 ms, one each time it was tried again. In a gap, their buyers go through the door. This is what 0023 says,
+    except for the short gaps, which it does not mention.
+
+### SEC-051: a payment that can never be stored in time leaves only a note in the log, not an error
+
+- **Severity:** Low (Medium once deployed)
+- **Status:** open
+- **Location:** `src/errors.ts` line 24, `isTooSlow` in `src/db.ts`
+- **Evidence:** Since `eaca42f`, a statement that PostgreSQL ends at its limit is answered with `busy`, on every route. The log line for it has level 30, the same as for ordinary crowding. With the bookings locked in a database of its own, a signed payment heard 503 twice, and the log held no error about it: only `too busy (a statement took longer than its limit)`. `/health` said ok.
+  Before, it was an error of level 50. PostgreSQL uses the same code when somebody cancels a statement by hand.
+- **Attack:** No attack is needed. If one statement is always too slow, because of a lost index or a lock that nobody releases, buyers have paid, their bookings run out, and nothing in the log looks like a failure.
+- **Suggested fix:** Not tried: keep the answer `busy`, but write a warning or an error when a statement reaches its limit, at least for payments.
+- **Re-tested:** not yet
 
 <!-- Format for each finding:
 
