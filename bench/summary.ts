@@ -40,7 +40,7 @@ export interface Summary {
   unread: Times;
   counts: boolean; // False if the tool was too late, with sending or with reading, to believe the numbers.
   /** For each second of the run. */
-  seconds: { second: number; sent: number; served: number; 'from memory': number; queued: number; refused: number; failed: number; p99: number }[];
+  seconds: { second: number; sent: number; served: number; 'from memory': number; queued: number; refused: number; failed: number; p99: number; /** Of the answers "you are in line". They need no database, so if they are slow too, the server itself was. */ queuedP99: number }[];
 }
 
 export function summarize(reports: Report[], secondsPerRow: number): Summary {
@@ -82,8 +82,9 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
       const allServed = group.filter(isServed);
       const served = allServed.filter(({ fromMemory }) => !fromMemory);
       const refused = group.filter(isRefused).length;
-      const queued = group.filter(({ kind }) => kind === '202 queued').length;
-      return { second: row * secondsPerRow, sent: group.length, served: served.length, 'from memory': allServed.length - served.length, queued, refused, failed: group.length - allServed.length - queued - refused, p99: percentile(served.map(({ took }) => took), 99) };
+      const inLine = group.filter(({ kind }) => kind === '202 queued');
+      const queued = inLine.length;
+      return { second: row * secondsPerRow, sent: group.length, served: served.length, 'from memory': allServed.length - served.length, queued, refused, failed: group.length - allServed.length - queued - refused, p99: percentile(served.map(({ took }) => took), 99), queuedP99: percentile(inLine.map(({ took }) => took), 99) };
     }),
   };
 }

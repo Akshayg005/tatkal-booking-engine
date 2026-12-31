@@ -125,17 +125,17 @@ async function playPart(part: number, startAt: number): Promise<Report> {
   return readReport(createInterface({ input: child.stdout }));
 }
 
-/** How busy each container is, in % of one processor core, as Docker says about once a second. */
-function watchContainers(): () => Record<string, Times> {
-  const seen: Record<string, number[]> = {};
+/** How busy each container is, in % of one processor core, as Docker says about once a second, and in which second of the run it said so. */
+function watchContainers(startAt: number): () => { busy: Record<string, Times>; busyAt: Record<string, [second: number, busy: number][]> } {
+  const seen: Record<string, [number, number][]> = {};
   const child = spawn('docker', ['stats', '--format', '{{.Name}} {{.CPUPerc}}'], { stdio: ['ignore', 'pipe', 'ignore'] });
   createInterface({ input: child.stdout }).on('line', (line) => {
     const [, name, busy] = new RegExp(`${NAME}-(\\S+) ([\\d.]+)%`).exec(line) ?? [];
-    if (name) (seen[name] ??= []).push(Number(busy));
+    if (name) (seen[name] ??= []).push([Math.floor((Date.now() - startAt) / 1_000), Number(busy)]);
   });
   return () => {
     child.kill();
-    return Object.fromEntries(Object.entries(seen).map(([name, values]) => [name, timesOf(values)]));
+    return { busy: Object.fromEntries(Object.entries(seen).map(([name, values]) => [name, timesOf(values.map(([, each]) => each))])), busyAt: seen };
   };
 }
 
@@ -168,16 +168,17 @@ async function readStatements(): Promise<Record<string, unknown>[]> {
       AND userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user) ORDER BY total_exec_time DESC LIMIT 12`)).rows);
 }
 
-/** What the server and the worker logged as an error, and how often. */
-async function readErrors(): Promise<Record<string, number>> {
-  const errors: Record<string, number> = {};
+/** What the server and the worker logged as an error, how often, and in which second of the run for the first and the last time. */
+async function readErrors(startAt: number): Promise<Record<string, { count: number; first: number; last: number }>> {
+  const errors: Record<string, { count: number; first: number; last: number }> = {};
   for (const name of ['app', 'worker']) {
     const child = spawn('docker', ['logs', `${NAME}-${name}`], { stdio: ['ignore', 'pipe', 'ignore'] });
     for await (const line of createInterface({ input: child.stdout })) {
       if (!/"level":[56]0/.test(line)) continue;
-      const { msg, err, reason } = JSON.parse(line) as { msg: string; err?: { message?: string; code?: string }; reason?: string };
+      const { time, msg, err, reason } = JSON.parse(line) as { time: number; msg: string; err?: { message?: string; code?: string }; reason?: string };
       const text = [name, msg, err?.code, err?.message ?? reason].filter(Boolean).join(': ');
-      errors[text] = (errors[text] ?? 0) + 1;
+      const second = Math.floor((time - startAt) / 1_000);
+      errors[text] = { count: (errors[text]?.count ?? 0) + 1, first: errors[text]?.first ?? second, last: second };
     }
   }
   return errors;
@@ -209,7 +210,7 @@ function print(summary: Summary, busy: Record<string, Times>): void {
   });
   console.log(`The train was full after ${summary.fullAfter ?? 'more than all'} seconds: from then on, more people heard "sold out" than got a berth.`);
   console.log('Second by second:');
-  console.table(summary.seconds.map(({ p99, ...rest }) => ({ ...rest, 'let in, 99% in ms': ms(p99) })));
+  console.table(summary.seconds.map(({ p99, queuedP99, ...rest }) => ({ ...rest, 'let in, 99% in ms': ms(p99), '"queued", 99% in ms': ms(queuedP99) })));
   console.log('Busy, in % of one processor core:');
   console.table(Object.fromEntries(Object.entries(busy).map(([name, { p50, highest }]) => [name, { half: ms(p50), most: ms(highest) }])));
   console.log('How the visits ended:', summary.ended);
@@ -222,13 +223,13 @@ try {
   console.log(conditions);
   const startAt = Date.now() + 4_000 + crowd.people / 50; // The programs need a moment to start and to make up their people.
   const parts = Array.from({ length: PROGRAMS }, (_, part) => playPart(part, startAt));
-  const stopWatching = watchContainers();
+  const stopWatching = watchContainers(startAt);
   const reports = await Promise.all(parts);
-  const busy = stopWatching();
+  const { busy, busyAt } = stopWatching();
   const summary = summarize(reports, Math.max(1, Math.round(crowd.seconds / 30)));
-  const errors = await readErrors();
+  const errors = await readErrors(startAt);
   // First without the checks: if one of them fails, the numbers of a long run are not lost. But then nothing is known about the promises, and the file says so.
-  if (options.json) await writeFile(options.json, `${JSON.stringify({ conditions, summary, busy, errors, violations: ['NOT CHECKED: the tool stopped before it had compared the bookings'] }, undefined, 2)}\n`);
+  if (options.json) await writeFile(options.json, `${JSON.stringify({ conditions, summary, busy, busyAt, errors, violations: ['NOT CHECKED: the tool stopped before it had compared the bookings'] }, undefined, 2)}\n`);
   const { violations, ...holds } = await findViolations(reports.flatMap(({ visits }) => visits), startAt);
   const statements = await readStatements();
   const upkeep = { 'run started': new Date(startAt), ...await readUpkeep() };
@@ -240,7 +241,7 @@ try {
   console.log('What the database did by itself:', upkeep);
   console.log(`Berths taken for people who never got an answer: ${holds.berthsNobodyKnowsOf}. Booked by a copy that had been cut off, while a later one was being answered: ${holds.bookedMeanwhile}.`);
   console.log('Errors in the logs of the server and the worker:', errors);
-  if (options.json) await writeFile(options.json, `${JSON.stringify({ conditions, summary, busy, statements, upkeep, ...holds, errors, violations }, undefined, 2)}\n`);
+  if (options.json) await writeFile(options.json, `${JSON.stringify({ conditions, summary, busy, busyAt, statements, upkeep, ...holds, errors, violations }, undefined, 2)}\n`);
   const percent = (share: number) => `${(share * 100).toFixed(1)}%`;
   if (!summary.counts) console.log(`This run does NOT count: the tool was too slow. It sent ${percent(summary.lateShare)} of the requests more than 50 ms late, and may have left ${percent(summary.unreadShare)} of the answers unread for longer than that.`);
   if (violations.length > 0) {

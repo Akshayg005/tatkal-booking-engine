@@ -205,6 +205,13 @@ test('times before and after the train is full are kept apart', () => {
   assert.deepEqual([never.fullAfter, never.beforeFull.count, never.afterFull.count], [undefined, 1, 0]);
 });
 
+test('the answer "you are in line" has times of its own in each second', () => {
+  const at = (second: number, kind: string, took: number) => ({ what: 'hold' as const, at: second * 1_000 + 500, late: 0, kind, took, unread: 0 });
+  const sent = [at(0, '202 queued', 5), at(0, '202 queued', 900), at(0, '201', 20), at(1, '202 queued', 7), at(1, '201', 3_000)];
+  const { seconds } = summarize([{ asked: sent.length, sent, visits: [] }], 1);
+  assert.deepEqual(seconds.map(({ p99, queuedP99 }) => [p99, queuedP99]), [[20, 900], [3_000, 7]]);
+});
+
 test('somebody without a clear answer sends the same key again, and every kind of answer is counted', async (t) => {
   const answers = [[503, 'busy'], [500, 'internal'], [409, 'just_sold'], [201, '']] as const;
   const times = new Map<string, number>();
