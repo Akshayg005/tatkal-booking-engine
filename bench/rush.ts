@@ -209,14 +209,14 @@ function print(summary: Summary, busy: Record<string, Times>): void {
   console.log('Hold requests that were served, and whole visits from arrival to final answer:');
   const [berths, places, soldOut] = ['201', '201 waiting', '409 sold_out'].map((kind) => summary.kinds.find((each) => each.what === 'hold' && each.kind === kind) ?? timesOf([]));
   console.table({
-    'time in line, for those who had to wait': times(summary.line), 'served requests': times(summary.served), '  of these, a berth (201)': times(berths as Times), '  of these, a place in line': times(places as Times), '  of these, "sold out"': times(soldOut as Times),
-    '  before the train was full': times(summary.beforeFull), '  after that': times(summary.afterFull), 'whole visits': times(summary.visits),
+    'time in line, for those who had to wait': times(summary.line), 'served requests': times(summary.served), '  of these, let in (the target is about them)': times(summary.admitted), '  of these, "sold out" from memory': times(summary.fromMemory), 'a berth (201)': times(berths as Times), 'a place in line': times(places as Times), '"sold out", from memory or not': times(soldOut as Times),
+    'let in before the train was full': times(summary.beforeFull), 'let in after that': times(summary.afterFull), 'whole visits': times(summary.visits),
     ...(summary.elsewhere.visits.count > 0 && { 'the quiet train: whole visits': times(summary.elsewhere.visits), '  time in line': times(summary.elsewhere.line) }),
     'the tool was late by': times(summary.late), 'an answer lay unread for': times(summary.unread),
   });
   console.log(`The train was full after ${summary.fullAfter ?? 'more than all'} seconds: from then on, more people heard "sold out" than got a berth.`);
   console.log('Second by second:');
-  console.table(summary.seconds.map(({ p99, ...rest }) => ({ ...rest, 'served, 99% in ms': ms(p99) })));
+  console.table(summary.seconds.map(({ p99, ...rest }) => ({ ...rest, 'let in, 99% in ms': ms(p99) })));
   console.log('Busy, in % of one processor core:');
   console.table(Object.fromEntries(Object.entries(busy).map(([name, { p50, highest }]) => [name, { half: ms(p50), most: ms(highest) }])));
   console.log('How the visits ended:', summary.ended);

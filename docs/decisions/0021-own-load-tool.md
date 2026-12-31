@@ -44,6 +44,7 @@ Our own, `npm run rush`. A user who waits is one small object and one timer, so 
   which Docker Desktop passes on ports from Windows, and we would measure that. The database is a new one each time.
 - **Two times for every run, always side by side:** how long the request of somebody who was let in takes, which is what the target is about (0006), and how long people waited from
   their arrival to their final answer, which is what they feel.
+- **Answers from memory are kept apart** (0023). Such a "sold out" comes within a few milliseconds and lets nobody in, so it would make the times of those who were let in look better than they are. The tool knows it by its missing ticket.
 - **Times before and after the train is full are kept apart.** Full begins with the first second in which more people hear "sold out" than get a berth. The search for a free berth has
   more to do from then on, so one number for the whole run would mostly say how long the run went on after that moment. Comparisons use runs of the same length that pass it.
 - **It says what else happened:** the busiest statements, and whether PostgreSQL counted its tables again or wrote a checkpoint during the run. On request it measures how long PostgreSQL plans each

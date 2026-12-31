@@ -20,7 +20,10 @@ export interface Summary {
   kinds: ({ what: Sent['what']; kind: string } & Times)[];
   /** Hold requests that got what they asked for: a berth, a place in line, or a clear "sold out". */
   served: Times;
-  /** The first second in which more people heard "sold out" than got a berth, and the served requests that were due before and after it began. The search has more to do then. */
+  /** Those of them that were let in, and those that the server answered from memory at once. The target is about the first. */
+  admitted: Times;
+  fromMemory: Times;
+  /** The first second in which more people heard "sold out" than got a berth, and the requests of those let in that were due before and after it began. The search has more to do then. */
   fullAfter: number | undefined;
   beforeFull: Times;
   afterFull: Times;
@@ -37,7 +40,7 @@ export interface Summary {
   unread: Times;
   counts: boolean; // False if the tool was too late, with sending or with reading, to believe the numbers.
   /** For each second of the run. */
-  seconds: { second: number; sent: number; served: number; queued: number; refused: number; failed: number; p99: number }[];
+  seconds: { second: number; sent: number; served: number; 'from memory': number; queued: number; refused: number; failed: number; p99: number }[];
 }
 
 export function summarize(reports: Report[], secondsPerRow: number): Summary {
@@ -48,6 +51,7 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
   const isRefused = ({ kind }: Sent) => kind === '503 busy' || kind === '409 just_sold';
   const held = ({ kind }: Sent) => kind === '201';
   const served = sent.filter(isServed);
+  const admitted = served.filter(({ fromMemory }) => !fromMemory);
   const perSecond = [...Map.groupBy(served, ({ at }) => Math.floor(at / 1_000))].sort(([a], [b]) => a - b);
   const fullAfter = perSecond.find(([, group]) => group.filter(held).length * 2 < group.length)?.[0];
   const isBefore = ({ at }: Sent) => fullAfter === undefined || at < fullAfter * 1_000;
@@ -61,9 +65,11 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
     kinds: [...groups.values()].map((group) => ({ what: group[0]?.what ?? 'hold', kind: group[0]?.kind ?? '', ...timesOf(group.map(({ took }) => took)) }))
       .sort((a, b) => a.what.localeCompare(b.what) || b.count - a.count),
     served: timesOf(served.map(({ took }) => took)),
+    admitted: timesOf(admitted.map(({ took }) => took)),
+    fromMemory: timesOf(served.filter(({ fromMemory }) => fromMemory).map(({ took }) => took)),
     fullAfter,
-    beforeFull: timesOf(served.filter(isBefore).map(({ took }) => took)),
-    afterFull: timesOf(served.filter((each) => !isBefore(each)).map(({ took }) => took)),
+    beforeFull: timesOf(admitted.filter(isBefore).map(({ took }) => took)),
+    afterFull: timesOf(admitted.filter((each) => !isBefore(each)).map(({ took }) => took)),
     ended: Object.fromEntries([...Map.groupBy(visits, ({ ended }) => ended)].map(([ended, group]) => [ended, group.length])),
     ...timesOfVisits(visits),
     elsewhere: timesOfVisits(visits.filter(({ elsewhere }) => elsewhere)),
@@ -73,10 +79,11 @@ export function summarize(reports: Report[], secondsPerRow: number): Summary {
     unread: timesOf(sent.map(({ unread }) => unread)),
     counts: lateShare <= 0.01 && unreadShare <= 0.01,
     seconds: [...rows].sort(([a], [b]) => a - b).map(([row, group]) => {
-      const served = group.filter(isServed);
+      const allServed = group.filter(isServed);
+      const served = allServed.filter(({ fromMemory }) => !fromMemory);
       const refused = group.filter(isRefused).length;
       const queued = group.filter(({ kind }) => kind === '202 queued').length;
-      return { second: row * secondsPerRow, sent: group.length, served: served.length, queued, refused, failed: group.length - served.length - queued - refused, p99: percentile(served.map(({ took }) => took), 99) };
+      return { second: row * secondsPerRow, sent: group.length, served: served.length, 'from memory': allServed.length - served.length, queued, refused, failed: group.length - allServed.length - queued - refused, p99: percentile(served.map(({ took }) => took), 99) };
     }),
   };
 }

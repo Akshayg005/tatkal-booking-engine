@@ -99,7 +99,7 @@ test('whoever gives up in line is counted by themselves, and nobody else has a t
 });
 
 test('some people want the quiet train, and their waiting is reported by itself', async (t) => {
-  const { server, seen } = await openServer(t, (reply, { body, ticket }) => ticket === undefined && body.includes('"train":"10001"') ? reply(202, { askAgainInSeconds: 10 }, { 'queue-ticket': 'x' }) : reply(409, { error: 'sold_out' }));
+  const { server, seen } = await openServer(t, (reply, { body, ticket }) => ticket === undefined && body.includes('"train":"10001"') ? reply(202, { askAgainInSeconds: 10 }, { 'queue-ticket': 'x' }) : reply(409, { error: 'sold_out' }, { 'queue-ticket': 'x' }));
   const { elsewhere, line, visits } = summarize([await start(server, { ...crowd(400, 0.5), elsewhere: 0.25 }, { quietTrain: '10001' })], 1);
   assert.ok(elsewhere.visits.count > 60 && elsewhere.visits.count < 140, String(elsewhere.visits.count));
   assert.equal(visits.count, 400);
@@ -178,6 +178,22 @@ test('answers that come while the tool itself is busy are counted as unread, and
   assert.ok(busy.length > 60, String(busy.length)); // 400 people a second, and 0.3 seconds for each: about 120 answers were on their way.
   assert.ok(earlier.count > 30 && earlier.p50 < 50, JSON.stringify(earlier)); // These are not blamed on the tool.
   assert.equal(summary.counts, false);
+});
+
+test('a "sold out" from memory does not make those who were let in look faster, and does not count as being let in', async (t) => {
+  // Every second person was let in, which takes 100 ms. The others have a number, and hear at once that everything is gone: without a ticket (0023).
+  let count = 0;
+  const { server } = await openServer(t, (reply, { ticket }) => {
+    if (ticket === undefined) return reply(202, { askAgainInSeconds: 5 }, { 'queue-ticket': 'x' });
+    if ((count += 1) % 2 === 0) return reply(409, { error: 'sold_out' });
+    setTimeout(() => reply(409, { error: 'sold_out' }, { 'queue-ticket': 'x' }), 100);
+  });
+  const { served, admitted, fromMemory, line, ended, afterFull, seconds } = summarize([await start(server, crowd(100, 0.4))], 20);
+  assert.deepEqual([served.count, admitted.count, fromMemory.count, line.count, afterFull.count], [100, 50, 50, 50, 50]);
+  assert.ok(admitted.p50 >= 95 && fromMemory.p50 < 95, JSON.stringify({ admitted, fromMemory }));
+  assert.ok((seconds[0]?.p99 ?? 0) >= 95);
+  assert.deepEqual([seconds[0]?.served, seconds[0]?.['from memory']], [50, 50]);
+  assert.deepEqual(ended, { 'sold out': 100 });
 });
 
 test('times before and after the train is full are kept apart', () => {

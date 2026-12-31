@@ -84,6 +84,8 @@ export interface Sent {
   what: 'hold' | 'pay' | 'cancel'; at: number; late: number; kind: string; took: number;
   /** For at most this long, the answer lay unread because this program was busy with others. That time is ours, not the server's. */
   unread: number;
+  /** "Sold out" without a ticket: the server remembered it, and let nobody in for it (0023). */
+  fromMemory?: true;
 }
 /** One line for each person. "asked" is when their last request was due. */
 export interface Visit { number: number; ended: 'held' | 'waiting' | 'sold out' | 'refused' | 'gave up in line' | 'no final answer'; took: number; tries: number; asked: number; booking?: string;
@@ -95,6 +97,8 @@ export interface Visit { number: number; ended: 'held' | 'waiting' | 'sold out' 
 export interface Report { asked: number; sent: Sent[]; visits: Visit[] }
 
 interface Answer { kind: string; ticket?: string; body: { id?: string; farePaise?: number; status?: string; error?: string; askAgainInSeconds?: number } }
+
+const isFromMemory = (kind: string, ticket: string | undefined) => kind === '409 sold_out' && ticket === undefined;
 
 const round = (milliseconds: number) => Math.round(milliseconds * 10) / 10;
 
@@ -118,7 +122,7 @@ export async function play(plan: Plan): Promise<Report> {
       if (!open) return;
       open = false;
       clearTimeout(limit);
-      report.sent.push({ what, at: round(at), late: round(late ?? now() - at), kind, took: round(now() - at), unread: round(now() - rounds[0]) });
+      report.sent.push({ what, at: round(at), late: round(late ?? now() - at), kind, took: round(now() - at), unread: round(now() - rounds[0]), ...(isFromMemory(kind, ticket) && { fromMemory: true }) });
       resolve({ kind, body: answer, ...(ticket !== undefined && { ticket }) });
     };
     const request = http.request({ agent, hostname, port, path, method: 'POST', headers: { ...headers, ...(body !== undefined && { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }) } });
@@ -167,7 +171,7 @@ export async function play(plan: Plan): Promise<Report> {
       const heard = await send('hold', at, '/bookings', { 'idempotency-key': person.key, ...(ticket !== undefined && { 'queue-ticket': ticket }) }, wish);
       ticket = heard.ticket ?? ticket;
       if (heard.kind === '202 queued') line = {}; // Also if they had been let in, and lost their turn.
-      else if (line && /^\d/.test(heard.kind)) line.left ??= at - person.arrival;
+      else if (line && /^\d/.test(heard.kind) && !isFromMemory(heard.kind, heard.ticket)) line.left ??= at - person.arrival;
       return heard;
     });
     const ended = !answer ? line && line.left === undefined ? 'gave up in line' : 'no final answer' : answer.kind === '201' ? 'held' : answer.kind === '201 waiting' ? 'waiting' : answer.kind === '409 sold_out' ? 'sold out' : 'refused';
