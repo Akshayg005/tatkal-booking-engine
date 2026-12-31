@@ -1,8 +1,8 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { book, cancelBooking, findBooking, hasBooking, type BookingRefusal, type Journey, type NewBooking } from '../bookings.ts';
-import { Busy, isCrowded, refuseWhenBusy, type ImpatientPool, type Pools } from '../db.ts';
+import { book, cancelBooking, findBooking, findKeys, type BookingRefusal, type Journey, type NewBooking } from '../bookings.ts';
+import { Busy, isCrowded, refuseWhenBusy, type Pools } from '../db.ts';
 import { NO_FIELDS } from '../route-rules.ts';
-import { openSoldOut } from '../sold-out.ts';
+import { lookForKeys, openSoldOut } from '../sold-out.ts';
 import type { Door } from '../waiting-room.ts';
 
 const text = { type: 'string' };
@@ -81,6 +81,7 @@ type BookingRequest = { Body: NewBooking; Headers: { 'idempotency-key': string }
 
 export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers, memory }: Pools, { holdSeconds, door }: BookingOptions): void {
   const soldOut = door && openSoldOut(app, memory);
+  const hasBooking = lookForKeys((keys) => findKeys(memory, keys));
   const working = new Working();
   app.post<BookingRequest>('/bookings', {
     schema: { querystring: NO_FIELDS, headers, body: newBooking, response: { 201: booking, 202: queued } },
@@ -91,7 +92,7 @@ export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers,
       if (soldOut) {
         door.keepTicket(request, reply);
         // Tells people at once that their journey was sold out a moment ago, before they take a number in the waiting room.
-        if (!wanted.waitlist && soldOut.has(wanted) && await isNew(memory, key, copies, request)) {
+        if (!wanted.waitlist && soldOut.has(wanted) && await isNew(() => hasBooking(key.toLowerCase()), copies, request)) {
           door.leave(request);
           return refuse('sold_out');
         }
@@ -135,11 +136,11 @@ class Working {
 }
 
 /** True if nobody has a booking with this key, or is just getting one. Everybody else must hear of it, and not "sold out" (I3). That is what the usual way does. */
-async function isNew(pool: ImpatientPool, key: string, copies: Readonly<Copies>, { log }: FastifyRequest): Promise<boolean> {
+async function isNew(hasBooking: () => Promise<boolean>, copies: Readonly<Copies>, { log }: FastifyRequest): Promise<boolean> {
   const { now, came } = copies;
   if (now > 1) return false;
   try {
-    return !await hasBooking(pool, key) && copies.came === came; // A copy that came meanwhile may have got its berth after our look.
+    return !await hasBooking() && copies.came === came; // A copy that came meanwhile may have got its berth after our look.
   } catch (error) { // Without a sure answer, nobody may hear "sold out".
     if (!(error instanceof Busy)) log.error({ err: error }, 'cannot look for the key of a booking');
     throw new Busy();

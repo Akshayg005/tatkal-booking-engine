@@ -178,9 +178,14 @@ async function joinLine(pool: Pool, journey: Journey, wanted: NewBooking, key: s
   return rows[0] && withoutGaps(rows[0]);
 }
 
-export async function hasBooking(pool: Pool, key: string): Promise<boolean> {
-  const { rowCount } = await pool.query('SELECT FROM bookings WHERE idempotency_key = $1', [key]);
-  return rowCount === 1;
+async function hasBooking(pool: Pool, key: string): Promise<boolean> {
+  return (await findKeys(pool, [key])).size === 1;
+}
+
+/** Those of these keys that have a booking. */
+export async function findKeys(pool: Pool, keys: string[]): Promise<Set<string>> {
+  const { rows } = await pool.query<{ key: string }>('SELECT idempotency_key AS key FROM bookings WHERE idempotency_key = ANY ($1::uuid[])', [keys]);
+  return new Set(rows.map(({ key }) => key));
 }
 
 /** A booking as PostgreSQL describes it, where a missing value is null. */

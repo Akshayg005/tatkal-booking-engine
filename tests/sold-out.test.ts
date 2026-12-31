@@ -7,8 +7,8 @@ import type { LightMyRequestResponse } from 'fastify';
 import type { PoolClient } from 'pg';
 import { buildApp } from '../src/app.ts';
 import { book, tryToBook, type Booking } from '../src/bookings.ts';
-import { createPool, createPools } from '../src/db.ts';
-import { MOST, SoldOut, findSoldOut, type Place } from '../src/sold-out.ts';
+import { Busy, createPool, createPools } from '../src/db.ts';
+import { MOST, SoldOut, findSoldOut, lookForKeys, type Place } from '../src/sold-out.ts';
 import { DATABASE_URL, PAYMENT_SECRET, QUEUE_SECRET } from './helpers.ts';
 import { DATE, addTrain, asOwner } from './trains.ts';
 
@@ -137,6 +137,37 @@ test('at most 200 journeys are watched, and asking for many others does not push
   assert.equal(memory.has({ ...JOURNEY, train: String(20_000 + MOST * 3 - 1) }), true);
 });
 
+test('whoever comes while the server looks for keys shares the next question, and never the one that is running (I3)', async () => {
+  const questions: { keys: string[]; answer: (found: string[]) => void; fail: () => void }[] = [];
+  const has = lookForKeys((keys) => new Promise((resolve, reject) => {
+    questions.push({ keys, answer: (found) => { resolve(new Set(found)); }, fail: () => { reject(new Error('the database is away')); } });
+  }));
+  const crowd = (...keys: string[]) => Promise.allSettled(keys.map(has));
+  const first = crowd('a', 'b');
+  await sleep(0);
+  const second = crowd('b', 'c', 'c'); // "b" may have got its booking since the first question began.
+  await sleep(0);
+  assert.deepEqual(questions.map(({ keys }) => keys), [['a', 'b']]);
+  questions[0]?.answer(['a']);
+  assert.deepEqual(await first, [true, false].map((value) => ({ status: 'fulfilled', value })));
+  await sleep(0);
+  assert.deepEqual(questions[1]?.keys, ['b', 'c']);
+  const third = crowd('d');
+  questions[1].fail();
+  assert.deepEqual((await second).map(({ status }) => status), ['rejected', 'rejected', 'rejected']);
+  await sleep(0);
+  const fourth = crowd('e');
+  const outcome = await fourth; // The third question hangs.
+  assert.ok(outcome[0]?.status === 'rejected' && outcome[0].reason instanceof Busy);
+  assert.equal(questions.length, 3, 'never two at once');
+  questions[2]?.answer(['d']);
+  assert.deepEqual(await third, [{ status: 'fulfilled', value: true }]);
+  const fifth = crowd('f');
+  await sleep(0);
+  questions[3]?.answer([]);
+  assert.deepEqual(await fifth, [{ status: 'fulfilled', value: false }]);
+});
+
 const error = (answer: LightMyRequestResponse) => [answer.statusCode, answer.json<{ error: string }>().error];
 
 async function setUp(t: TestContext, { berths = 1, perSecond = 1_000 } = {}) {
@@ -170,7 +201,9 @@ test('people who hear "sold out" from memory take no number, and need no connect
   const { pools, buy, come, sellOut } = await setUp(t);
   await sellOut();
   const sales = t.mock.method(pools.sales, 'connect');
+  const looks = t.mock.method(pools.memory, 'query');
   const answers = await Promise.all(Array.from({ length: 500 }, () => buy()));
+  assert.ok(looks.mock.callCount() <= 100, `${looks.mock.callCount()} questions for 500 people`);
   assert.deepEqual(new Set(answers.map((answer) => String(error(answer)))), new Set(['409,sold_out']));
   assert.equal(sales.mock.callCount(), 0);
   assert.ok(answers.every(({ headers }) => headers['queue-ticket'] === undefined));

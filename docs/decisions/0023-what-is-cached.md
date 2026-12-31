@@ -29,8 +29,11 @@ is nobody to share the answers with.
 - **The answer comes before the door** of the waiting room (0022), without a number. Nobody gets a berth past the line this way, only a refusal. Behind the door, it would not make the line shorter.
 - **A free berth is never remembered** (I1). Every sale asks the database, and the rule there has the last word (0009).
 - **Nobody is told "sold out" who has a booking.** A repeat after a lost answer must get its booking (I3). So before the answer from memory, the server
-  asks the database for that one key. That is one look into an index, far cheaper than the search for a berth. Whoever has a booking with this key goes the usual way, through the door.
+  looks for the key in the database. That is one look into an index, far cheaper than the search for a berth. Whoever has a booking with this key goes the usual way, through the door.
   If the look cannot be done in time, the answer is `busy`, never "sold out".
+- **One question for many keys.** Whoever comes while the server is asking the database shares the next question with everybody else who has come meanwhile. With a question for each key, three connections managed about 3,700 looks a second on a laptop with
+  nothing else to do. If 500 people came at the same moment while the laptop was also busy with other tests, some of them heard `busy` for no good reason. The price: if a question fails, everybody who shares it hears `busy`, and can ask again. Nobody waits longer than
+  half a second for a question to begin.
 - **Nor whose booking is just being made.** If a connection breaks, a phone sends its request again at once, while the server may still be working on the first copy. So the server knows the key of every request that it is working on, from the
   moment it arrives until its answer is ready, also while it is held up at the door. If another copy is there, or comes while the server looks for the key in the database, the request goes the usual way too.
   Two cases are left, and both are very rare: the first copy is held up on the network, and arrives after the second one has heard "sold out". Or the server gave up on the first copy because the database was too slow, and the database saves its booking

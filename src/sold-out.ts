@@ -1,10 +1,12 @@
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { FREE_BERTHS, type Journey, type NewBooking } from './bookings.ts';
+import { Busy } from './db.ts';
 
 const GOOD_FOR = 2_000; // Milliseconds from the start of the search.
 const WANTED_FOR = 40_000; // Milliseconds after the last question. The waiting room sends people away for 30 seconds at most, and nobody comes back at that very moment.
 export const MOST = 200; // Journeys.
+const LONGEST_WAIT = 500; // Milliseconds until a question about keys must have begun.
 
 type Wanted = Pick<NewBooking, 'train' | 'date' | 'class' | 'from' | 'to'>;
 /** What the search needs to know about a journey in one class. */
@@ -112,4 +114,31 @@ export async function findSoldOut(pool: Pool, places: Place[]): Promise<boolean[
     ORDER BY w.n`,
   [places.map(({ runId }) => runId), places.map(({ train }) => train), places.map((place) => place.class), places.map(({ fromStop }) => fromStop), places.map(({ toStop }) => toStop)]);
   return rows.map(({ soldOut }) => soldOut);
+}
+
+/** Says of one key whether it was found, with as few questions as possible: whoever comes while one is running shares the next one. So no question began before everybody in it had asked (I3). */
+export function lookForKeys(find: (keys: string[]) => Promise<Set<string>>): (key: string) => Promise<boolean> {
+  let next: { keys: Set<string>; found: Promise<Set<string>> } | undefined;
+  let running: Promise<unknown> = Promise.resolve();
+  const begin = async (keys: Set<string>) => {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([running, new Promise((_resolve, reject) => { timer = setTimeout(() => { reject(new Busy()); }, LONGEST_WAIT); })]);
+    } finally {
+      clearTimeout(timer);
+      next = undefined; // Whoever comes from now on needs a new question.
+    }
+    const question = find([...keys]);
+    running = question.catch(() => undefined);
+    return question;
+  };
+  return async (key) => {
+    if (!next) {
+      const keys = new Set<string>();
+      next = { keys, found: begin(keys) };
+    }
+    const { keys, found } = next;
+    keys.add(key);
+    return (await found).has(key);
+  };
 }

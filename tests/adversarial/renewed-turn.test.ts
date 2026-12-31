@@ -83,7 +83,7 @@ test('I3: a copy of a request that is held up at the door does not hear "sold ou
       booked.add(key);
       return { rows: [{ id: randomUUID(), status: 'held', train: '12951', date: '2030-06-15', from: 'A', to: 'B', class: 'SL', coach: 'S1', berth: 1, farePaise: 100, holdExpiresAt: '2030-01-01T00:00:00.000Z', reused: false, sawFreeBerth: true }] };
     }),
-    memory: fake((text, values) => Promise.resolve(text.includes('unnest') ? { rows: [{ soldOut: true }] } : { rowCount: booked.has(String(values[0])) ? 1 : 0 })),
+    memory: fake((text, values) => Promise.resolve(text.includes('unnest') ? { rows: [{ soldOut: true }] } : { rows: (values[0] as string[]).filter((key) => booked.has(key)).map((key) => ({ key })) })),
     queue: fake(async (text) => {
       if (text.startsWith('SELECT')) return { rows: [{ door: '0', given: '0', reserved: '0', openSeconds: '0' }] };
       if (slowSaves) await saving.promise;
