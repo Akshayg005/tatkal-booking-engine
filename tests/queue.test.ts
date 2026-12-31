@@ -149,6 +149,31 @@ test('whoever waits too long for their turn to join a blocked line hears "busy" 
   assert.equal(opened, 1);
 });
 
+test('SEC-049: whoever repeats their own booking over 24 connections uses one connection for sales, and everybody else is served as before', { timeout: 20_000 }, async (t) => {
+  const { buy, wait, pools } = await setUp(t, { perSecond: 100 });
+  await openFirst(pools.sales);
+  const key = randomUUID();
+  const mine = await wait(key);
+  assert.equal(mine.statusCode, 201);
+  let repeats = 0;
+  let goesOn = true;
+  const flood = Array.from({ length: 24 }, async (_, i) => {
+    const same = i % 2 === 0 ? key : key.toUpperCase();
+    for (; goesOn; repeats += 1) assert.deepEqual((await buy(same, String(mine.headers['queue-ticket']))).json(), mine.json());
+  });
+  let most = 0;
+  for (let i = 0; i < 25; i += 1) {
+    await sleep(20);
+    most = Math.max(most, pools.sales.totalCount - pools.sales.idleCount + pools.sales.waiting);
+  }
+  for (let i = 0; i < 10; i += 1) assert.equal((await wait()).statusCode, 201);
+  goesOn = false;
+  await Promise.all(flood);
+  t.diagnostic(`${repeats} repeats, at most ${most} connections used or waited for`);
+  assert.ok(repeats > 240, 'that was no flood');
+  assert.equal(most, 1);
+});
+
 test('a server without a database hears nobody out, whether they have a ticket or not, and does not wait for it to start', { timeout: 10_000 }, async (t) => {
   const { crowd } = await setUp(t, { perSecond: 1 });
   const ticket = (await crowd(5)).find(isQueued)?.json<Queued>().ticket;

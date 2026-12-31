@@ -1,6 +1,6 @@
 # 0023: The server remembers "sold out" in its own memory, and never a free berth
 
-- **Date:** 2026-12-29, changed on 2026-12-30 after the first rush with the waiting room, and on 2026-12-31 (one pass for each run)
+- **Date:** 2026-12-29, changed on 2026-12-30 after the first rush with the waiting room, and on 2026-12-31 (one pass for each run, and one booking at a time for each key)
 - **Gate:** 4
 - **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
 
@@ -36,7 +36,14 @@ is nobody to share the answers with.
   half a second for a question to begin.
 - **Nor whose booking is just being made.** If a connection breaks, a phone sends its request again at once, while the server may still be working on the first copy. So the server knows the key of every request that it is working on, from the
   moment it arrives until its answer is ready, also while it is held up at the door. If another copy is there, or comes while the server looks for the key in the database, the request goes the usual way too.
-  Two cases are left, and both are very rare: the first copy is held up on the network, and arrives after the second one has heard "sold out". Or the server gave up on the first copy because the database was too slow, and the database saves its booking
+- **One key books one thing at a time.** The usual way has a gap of its own: one copy waits for a connection, the other one searches and hears "sold out", somebody cancels, and the first one gets the berth. An attack on the real server found 13 such cases in 18,257 "sold out".
+  And one client that repeated its own booking over 24 connections took up all connections for sales, which kept the door shut for everybody (SEC-049). One rule ends both:
+  - **Copies share one try.** Whoever is through the door while a copy of theirs is being booked waits for that, and gets the same answer. That is what 0015 promises for two copies at the same moment. Here the second copy waits in the server, without a connection.
+    The rules in the database stay as they are. They still count when copies reach different servers.
+  - **The same key for something else** waits too. If the key has got its booking, the answer is `key_reused`. If not, it is `busy`, and a repeat looks again. The same goes for a copy that wants to wait for a berth when the first one did not.
+  - **"Sold out" needs everybody.** If the shared try finds nothing while another copy is still on its way through the server, for example at the door, that copy may yet get a berth. Then the answer is `just_sold`, which says to send the same request again.
+  - **A copy that hangs keeps its buyer out for as long as its own time limits allow:** 1.5 seconds when the database goes quiet in the middle of a sale, and under 5 seconds whatever happens (SEC-013). All copies then hear the same error, and the next one starts anew.
+- **Two cases are left,** and both are very rare: the first copy is held up on the network, and arrives after the second one has heard "sold out". Or the server gave up on the first copy because the database was too slow, and the database saves its booking
   a moment later. Then a berth is held that its buyer does not know of, until the hold ends or they ask again with the same key.
 - **Whoever wants to wait for a berth** goes on to the door and the waitlist (0020), and gets no answer from memory.
 

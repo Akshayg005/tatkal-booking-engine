@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { book, cancelBooking, findBooking, findKeys, type BookingRefusal, type Journey, type NewBooking } from '../bookings.ts';
+import { Working, type Copies } from '../copies.ts';
 import { Busy, isCrowded, refuseWhenBusy, type Pools } from '../db.ts';
 import { NO_FIELDS } from '../route-rules.ts';
 import { lookForKeys, openSoldOut } from '../sold-out.ts';
@@ -98,9 +99,11 @@ export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers,
         }
         if (!await door.takeTurn(request, reply)) return reply;
       }
-      if (isCrowded(sales)) throw new Busy();
       const foundNothing = soldOut ? (journey: Journey, startedAt: number) => { soldOut.learn(wanted, { ...journey, train: wanted.train, class: wanted.class }, startedAt); } : undefined;
-      const result = await book(sales, wanted, key, { holdSeconds, line: joining, foundNothing });
+      const result = await copies.book(wanted, async () => {
+        if (isCrowded(sales)) throw new Busy();
+        return book(sales, wanted, key, { holdSeconds, line: joining, foundNothing });
+      });
       return typeof result === 'string' ? refuse(result) : reply.code(201).send(result);
     });
   });
@@ -114,31 +117,10 @@ export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers,
   }, async (request, reply) => await cancelBooking(buyers, request.params.id) ?? noSuchBooking(reply));
 }
 
-/** How many copies of one request are here right now, and how many have come since the first of these. */
-interface Copies { now: number; came: number }
-
-/** The requests that the server is working on, by their key, from their arrival until their answer is ready (0023). */
-class Working {
-  readonly #requests = new Map<string, Copies>();
-
-  async on<T>(key: string, work: (copies: Readonly<Copies>) => Promise<T>): Promise<T> {
-    const copies = this.#requests.get(key) ?? { now: 0, came: 0 };
-    this.#requests.set(key, copies);
-    copies.now += 1;
-    copies.came += 1;
-    try {
-      return await work(copies);
-    } finally {
-      copies.now -= 1;
-      if (copies.now === 0) this.#requests.delete(key);
-    }
-  }
-}
-
 /** True if nobody has a booking with this key, or is just getting one. Everybody else must hear of it, and not "sold out" (I3). That is what the usual way does. */
-async function isNew(hasBooking: () => Promise<boolean>, copies: Readonly<Copies>, { log }: FastifyRequest): Promise<boolean> {
-  const { now, came } = copies;
-  if (now > 1) return false;
+async function isNew(hasBooking: () => Promise<boolean>, copies: Copies, { log }: FastifyRequest): Promise<boolean> {
+  if (!copies.isAlone) return false;
+  const { came } = copies;
   try {
     return !await hasBooking() && copies.came === came; // A copy that came meanwhile may have got its berth after our look.
   } catch (error) { // Without a sure answer, nobody may hear "sold out".

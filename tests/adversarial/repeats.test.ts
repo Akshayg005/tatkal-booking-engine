@@ -7,17 +7,23 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Client } from 'pg';
 import { buildApp } from '../../src/app.ts';
 import type { Booking } from '../../src/bookings.ts';
-import { createPool, createPools } from '../../src/db.ts';
+import { createPool, createPools, type Pools } from '../../src/db.ts';
 import { DATABASE_URL, PAYMENT_SECRET, allFrom, openFirst, patientPools } from '../helpers.ts';
 import { DATE, addTrain, asOwner } from '../trains.ts';
 import { openWire } from './support.ts';
 
-/** A train from A to D, a way to send a booking with a key of our choice, and a look at what was really saved. */
-async function setUp(t: TestContext, berths: number, pools = createPools(DATABASE_URL)) {
-  const app = buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools, logger: false });
-  t.after(() => app.close());
+/**
+ * A train from A to D, a way to send a booking with a key of our choice, and a look at what was really saved. There is one server for each of the pools, and they take turns.
+ * In one server, copies share one try and never meet in the database (0023). With several, only the database is left to keep the promise.
+ */
+async function setUp(t: TestContext, berths: number, ...pools: Pools[]) {
+  const apps = (pools.length > 0 ? pools : [createPools(DATABASE_URL)]).map((own) => buildApp({ queue: false, paymentSecret: PAYMENT_SECRET, pools: own, logger: false }));
+  t.after(() => Promise.all(apps.map((app) => app.close())));
+  let sent = 0;
   const train = await addTrain({ stations: ['A', 'B', 'C', 'D'], berths });
   const send = async (key: string, change: object = {}) => {
+    const app = apps[sent % apps.length] ?? assert.fail();
+    sent += 1;
     const response = await app.inject({
       method: 'POST', url: '/bookings', headers: { 'idempotency-key': key },
       payload: { train, date: DATE, class: 'SL', from: 'A', to: 'D', passengerName: 'Asha', ...change },
@@ -58,7 +64,7 @@ async function untilWaiting(stranger: Client, count: number): Promise<void> {
 }
 
 test('I3: a copy that waited for more than a second gets the booking of its key, not "just sold"', async (t) => {
-  const { train, send, saved } = await setUp(t, 5, patientPools());
+  const { train, send, saved } = await setUp(t, 5, patientPools(), patientPools());
   const key = randomUUID();
   const answers = await asOwner(async (stranger) => {
     await beginSale(stranger, train);
@@ -101,7 +107,7 @@ test('one sale that is stuck does not turn buyers away while other berths are fr
 });
 
 test('I3: copies that go for different berths at the same moment sell one berth, and all get it', async (t) => {
-  const { train, send, sold } = await setUp(t, 60, patientPools());
+  const { train, send, sold } = await setUp(t, 60, ...Array.from({ length: 8 }, () => patientPools()));
   for (let round = 1; round <= 5; round += 1) {
     const key = randomUUID();
     const answers = await asOwner(async (stranger) => {
@@ -117,10 +123,8 @@ test('I3: copies that go for different berths at the same moment sell one berth,
   }
 });
 
-test('I3: one key for different journeys at the same moment books one of them, and refuses the others', async (t) => {
-  const pools = createPools(DATABASE_URL);
-  const { send, sold } = await setUp(t, 30, pools);
-  await openFirst(pools.sales);
+for (const servers of [1, 6]) test(`I3: one key for different journeys at the same moment books one of them, and refuses the others, on ${servers} server(s)`, async (t) => {
+  const { send, sold } = await setUp(t, 30, ...Array.from({ length: servers }, () => patientPools()));
   for (let round = 1; round <= 10; round += 1) {
     const key = randomUUID();
     const answers = await Promise.all(['Asha', 'Ravi', 'Meena', 'Vijay', 'Leela', 'Kiran'].map((passengerName) => send(key, { passengerName })));
@@ -130,7 +134,7 @@ test('I3: one key for different journeys at the same moment books one of them, a
 });
 
 test('I3: one key for two names never hands over the other booking, also after a second of lost races', async (t) => {
-  const { train, send, saved } = await setUp(t, 5, patientPools());
+  const { train, send, saved } = await setUp(t, 5, patientPools(), patientPools());
   const key = randomUUID();
   const answers = await asOwner(async (stranger) => {
     await beginSale(stranger, train);
@@ -142,6 +146,26 @@ test('I3: one key for two names never hands over the other booking, also after a
   });
   const [id] = await saved(key);
   assert.deepEqual(answers.sort(), [`201 ${id}`, '422 key_reused']);
+});
+
+test('I3: a copy that hangs does not keep its buyer waiting for long, and then the next one books', async (t) => {
+  const wire = await openWire(t);
+  const { send, sold } = await setUp(t, 3, createPools(wire.url));
+  assert.match(await send(randomUUID()), /^201/); // The connection is open.
+  wire.freeze(true);
+  const key = randomUUID();
+  const start = performance.now();
+  const hanging = send(key);
+  await sleep(500);
+  const copy = send(key); // The buyer's phone has lost patience.
+  assert.deepEqual(await Promise.all([hanging, copy]), ['500 internal_error', '500 internal_error']);
+  assert.ok(performance.now() - start < 3_000, `${performance.now() - start} ms`);
+  wire.cut();
+  wire.freeze(false);
+  const next = await send(key);
+  assert.match(next, /^201/);
+  assert.equal(await send(key), next);
+  assert.equal(await sold(), 2);
 });
 
 test('I3: when the connection dies between saving and answering, the error is a 500 and a repeat gets the booking', async (t) => {

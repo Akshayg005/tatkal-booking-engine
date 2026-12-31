@@ -44,6 +44,7 @@ flowchart LR
 | Error answers | [errors.ts](../src/errors.ts) |
 | What the log may contain | [logging.ts](../src/logging.ts) |
 | Booking rules and their SQL | [bookings.ts](../src/bookings.ts); the addresses are in [routes/bookings.ts](../src/routes/bookings.ts) |
+| Copies of one request | [copies.ts](../src/copies.ts): those that are here at the same moment book once, together |
 | "Sold out" from memory | [sold-out.ts](../src/sold-out.ts) remembers it for two seconds, and searches again by itself while people ask |
 | Waiting room | [waiting-room.ts](../src/waiting-room.ts) counts, and lets people in; [0015-waiting-room.sql](../migrations/0015-waiting-room.sql) and [0017-open-seconds.sql](../migrations/0017-open-seconds.sql) keep the numbers over a restart |
 | Payments | [payments.ts](../src/payments.ts) uses or refunds each one; [payment-signature.ts](../src/payment-signature.ts) checks who sent it, and signs what the worker sends; the address is in [routes/payments.ts](../src/routes/payments.ts) |
@@ -116,6 +117,7 @@ sequenceDiagram
   participant D as PostgreSQL
   C->>S: POST /bookings (Idempotency-Key; train, date, class, from, to, name)
   Note over S: the key is missing or a field is wrong: 400 bad_request<br/>not their turn yet: 202 queued (see the next flow)
+  Note over S: a copy of this request is being booked already: wait for it, and give the same answer
   S->>D: find the run and the two stops
   D-->>S: run and stop numbers
   Note over S: no such run: 404 no_such_train<br/>wrong stations or direction: 400 no_such_journey
