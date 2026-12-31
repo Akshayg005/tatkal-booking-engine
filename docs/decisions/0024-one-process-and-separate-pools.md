@@ -37,9 +37,10 @@ Node runs our code on one thread. Do we need more threads or processes for the r
 | Buyers | 4 | Reading and cancelling |
 | Payments | 3 | Payment messages |
 | Health | 1 | `/health`, which shares one question between everybody who asks at the same moment |
+| Memory | 3 | Keeping "sold out" fresh, and looking for the key of whoever is about to hear it (0023) |
 | Queue | 1 | Saving the numbers of the waiting room (0022) |
 
-That is at most 19 connections for one server. PostgreSQL allows 100, and the worker has a pool of its own. These sizes are starting points, and the measurements decide.
+That is at most 22 connections for one server. PostgreSQL allows 100, and the worker has a pool of its own. These sizes are starting points, and the measurements decide.
 
 - **Joining a line waits for its turn** (0020), so it is the slowest work of all. At first it shared the four connections of the buyers. Then 60 people who joined one line were enough to
   refuse every reading and every cancellation, on any train (SEC-042). More than two connections would not help those who join the same line, because only one of them can have the turn.
@@ -54,7 +55,7 @@ That is at most 19 connections for one server. PostgreSQL allows 100, and the wo
   did. So the server opens them first, and once a second those that are missing, for example after a restart of the database. It also starts if there is no database yet.
   Opening may take 2.5 seconds, although a request for a berth gives up after half a second. pg has one limit for both, and it is not enough to open the connections early: when all of them were cut in the middle of a
   flood, only the pools with a limit of 2 seconds got theirs back. Now a request gives up, but the connection is still opened, and the next request gets it.
-  The price: 19 connections that PostgreSQL keeps ready day and night. With 100 allowed, that is enough for four servers and their workers.
+  The price: 22 connections that PostgreSQL keeps ready day and night. With 100 allowed, that is enough for three servers and their workers.
 - **When too many are already waiting for a connection,** the answer is `503` with `busy` at once, instead of an error 500 after 2 seconds.
 
 ## Consequence: the search for a free berth

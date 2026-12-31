@@ -13,10 +13,10 @@ payments that confirm them, a worker that ends overdue holds, pays refunds back 
 
 **Gate 4, being built,** is about 100,000 people in one minute. Built so far: sales, joining a waitlist, other requests of buyers, payments and `/health` have database connections of their own, and
 whoever gets none in time hears a clear "busy" ([0024](decisions/0024-one-process-and-separate-pools.md)). In front of holds there is a waiting room: everybody gets a number, and the server
-lets in a fixed number of people per second ([0022](decisions/0022-waiting-room.md)). Planned, with links to the code as it is built:
+lets in a fixed number of people per second ([0022](decisions/0022-waiting-room.md)). Before that, a small memory tells people at once that their journey is sold out, but never that a berth is free
+([0023](decisions/0023-what-is-cached.md)). Planned:
 
-- **A small memory** for the timetable and for "sold out", never for a free berth ([0023](decisions/0023-what-is-cached.md)).
-- **The measurements** with the waiting room, and from them the number of people let in per second. Those without it are done, and will be repeated at the end.
+- **The measurements** with the waiting room and the memory, and from them the number of people let in per second. Those without it are done, and will be repeated at the end.
 
 The load tool ([0021](decisions/0021-own-load-tool.md)) is built: [rush.ts](../bench/rush.ts) starts the service and the crowd in containers of their own, [people.ts](../bench/people.ts) plays the
 people, [summary.ts](../bench/summary.ts) turns what they saw into numbers, [profile.ts](../bench/profile.ts) reads what the server's thread was doing, and [check.ts](../bench/check.ts) compares it with the database. [people.test.ts](../tests/people.test.ts) tries it against servers whose delays we know, and [rush-check.test.ts](../tests/rush-check.test.ts) plants violations.
@@ -44,6 +44,7 @@ flowchart LR
 | Error answers | [errors.ts](../src/errors.ts) |
 | What the log may contain | [logging.ts](../src/logging.ts) |
 | Booking rules and their SQL | [bookings.ts](../src/bookings.ts); the addresses are in [routes/bookings.ts](../src/routes/bookings.ts) |
+| "Sold out" from memory | [sold-out.ts](../src/sold-out.ts) remembers it for two seconds, and searches again by itself while people ask |
 | Waiting room | [waiting-room.ts](../src/waiting-room.ts) counts, and lets people in; [0015-waiting-room.sql](../migrations/0015-waiting-room.sql) keeps the numbers over a restart |
 | Payments | [payments.ts](../src/payments.ts) uses or refunds each one; [payment-signature.ts](../src/payment-signature.ts) checks who sent it, and signs what the worker sends; the address is in [routes/payments.ts](../src/routes/payments.ts) |
 | Tables, and the rule that no berth is sold twice | [0001-trains-and-bookings.sql](../migrations/0001-trains-and-bookings.sql) |
@@ -142,7 +143,8 @@ is it `expired`, and its berth free. Cancelling frees the berth at once. Cancell
 
 ### Wait for your turn in the rush
 
-Code: [waiting-room.ts](../src/waiting-room.ts), in front of the flow above. Tests: [waiting-room.test.ts](../tests/waiting-room.test.ts) with a clock of its own, and
+Code: [sold-out.ts](../src/sold-out.ts) comes first: whoever wants a journey that was sold out a moment ago hears it at once, takes no number, and gives up the one they have. Tests: [sold-out.test.ts](../tests/sold-out.test.ts).
+Everybody else comes to [waiting-room.ts](../src/waiting-room.ts), in front of the flow above. Tests: [waiting-room.test.ts](../tests/waiting-room.test.ts) with a clock of its own, and
 [queue.test.ts](../tests/queue.test.ts) and [adversarial/waiting-room.test.ts](../tests/adversarial/waiting-room.test.ts) through the server.
 
 ```mermaid

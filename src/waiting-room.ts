@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
+import type { FastifyInstance, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
 import { Busy, type Pools } from './db.ts';
 import { isSigned, signMessage } from './payment-signature.ts';
 
@@ -27,7 +27,43 @@ interface Surroundings extends QueueOptions {
   now?: () => number;
 }
 
-/** Lets people in by number, at a fixed speed, first come, first served (0022). It remembers no people, only a few numbers. */
+const BLOCK = 1_024;
+
+/** Numbers in line whose people have left. One bit for each, in blocks, so 100,000 numbers take about as much memory as a small picture. */
+class EmptyNumbers {
+  readonly #blocks = new Map<number, { bits: Uint32Array; count: number }>();
+
+  has(number: number): boolean {
+    return ((this.#blocks.get(Math.floor(number / BLOCK))?.bits[(number % BLOCK) >> 5] ?? 0) & (1 << (number % 32))) !== 0;
+  }
+
+  add(number: number): void {
+    const index = Math.floor(number / BLOCK);
+    let block = this.#blocks.get(index);
+    if (!block) this.#blocks.set(index, block = { bits: new Uint32Array(BLOCK / 32), count: 0 });
+    const word = (number % BLOCK) >> 5;
+    block.bits[word] = (block.bits[word] ?? 0) | (1 << (number % 32));
+    block.count += 1;
+  }
+
+  /** How many there are from the first number (not included) to the last one (included). */
+  between(first: number, last: number): number {
+    let sum = 0;
+    for (const [index, { count }] of this.#blocks) {
+      const [begin, end] = [index * BLOCK, (index + 1) * BLOCK - 1];
+      if (begin > first && end <= last) sum += count;
+      else for (let number = Math.max(begin, first + 1); number <= Math.min(end, last); number += 1) if (this.has(number)) sum += 1;
+    }
+    return sum;
+  }
+
+  /** Forgets what lies up to this number, as far as whole blocks do. */
+  forget(number: number): void {
+    for (const index of this.#blocks.keys()) if ((index + 1) * BLOCK - 1 <= number) this.#blocks.delete(index);
+  }
+}
+
+/** Lets people in by number, at a fixed speed, first come, first served (0022). It remembers no people, only a few numbers, and which of those in line have become empty. */
 export class WaitingRoom {
   readonly #around: Surroundings;
   readonly #now: () => number;
@@ -37,6 +73,7 @@ export class WaitingRoom {
   #last = 0; // The last number given out.
   #reserved = 0; // No higher number may be given out before the next save.
   #skip = { after: 0, to: 0 }; // Numbers that the server before this one reserved, and hardly gave to anybody: from the first (not included) to the second.
+  readonly #empty = new EmptyNumbers();
   #credit = 1; // How many people the door may let in right now.
   #doors: number[] = []; // Where the door was at the end of each of the last seconds in which it was open.
   #opened = 0; // Milliseconds since the last of these.
@@ -80,6 +117,15 @@ export class WaitingRoom {
     return mine && mine.number <= this.#door ? this.#sign(this.#door, key, mine.seconds) : ticket;
   }
 
+  /**
+   * For somebody in line who has just got their final answer without a turn: the door skips their number from now on, and the ticket counts as none.
+   * Only for numbers that this server gave out itself. After a crash, a renewed ticket can have the number of somebody who is still in line.
+   */
+  leave(key: string, ticket: string | undefined): void {
+    const mine = this.#read(key, ticket);
+    if (mine && mine.number > this.#door && mine.number > this.#skip.to) this.#empty.add(mine.number);
+  }
+
   /** Moves the door on, and saves the numbers once a second if they changed. Call it about ten times a second. Never fails. */
   async tick(): Promise<void> {
     const now = this.#now();
@@ -89,9 +135,10 @@ export class WaitingRoom {
       const { perSecond } = this.#around;
       this.#jump();
       this.#credit += perSecond * passed / 1000;
-      const steps = Math.min(Math.floor(this.#credit), this.#last - this.#door);
-      this.#door += steps;
-      this.#credit -= steps;
+      while (this.#credit >= 1 && this.#door < this.#last) {
+        this.#door += 1;
+        if (!this.#empty.has(this.#door)) this.#credit -= 1;
+      }
       if (this.#door === this.#last) {
         this.#credit = Math.min(this.#credit, Math.max(1, perSecond / 10)); // A quiet time does not add up.
         // Nobody waits, so nobody would stand behind the numbers that this leaves out. After a crash, a large reserve would.
@@ -99,6 +146,7 @@ export class WaitingRoom {
       }
       this.#opened += passed;
       for (; this.#opened >= 1_000; this.#opened -= 1_000) this.#doors = [...this.#doors, this.#door].slice(-TURN - 1);
+      this.#empty.forget(this.#doorOneTurnAgo()); // Not earlier, or an emptied number would become a turn as soon as the door has passed it.
     }
     const changed = !this.#ready || this.#away || this.#door !== this.#savedDoor || this.#reserved - this.#last < this.#reserveFor(0);
     if (changed && Math.abs(now - this.#savedAt) >= SAVE_EVERY) await this.#save();
@@ -126,9 +174,13 @@ export class WaitingRoom {
     const [, digits = '', signature = '', seconds] = /^(\d{1,15})\.(t=(\d+),.+)$/.exec(ticket) ?? [];
     if (digits === '' || !isSigned('queue', this.#around.secret, Buffer.from(`${digits}.${key}`), signature, { maxAge: OLDEST_TICKET, now: this.#now() })) return undefined;
     const number = Number(digits);
-    const [doorOneTurnAgo = 0] = this.#doors.length > TURN ? this.#doors : [];
     // This server never gave out a number above its last one. Believing it would move the end of the line, perhaps out of reach for ever (SEC-046).
-    return number <= doorOneTurnAgo || number > this.#last ? undefined : { number, seconds: Number(seconds), ticket };
+    return number <= this.#doorOneTurnAgo() || number > this.#last || this.#empty.has(number) ? undefined : { number, seconds: Number(seconds), ticket };
+  }
+
+  /** Everybody up to this number has had their minute. */
+  #doorOneTurnAgo(): number {
+    return this.#doors.length > TURN ? this.#doors[0] ?? 0 : 0;
   }
 
   /** The place of a number in line, without the numbers that nobody has. */
@@ -138,7 +190,7 @@ export class WaitingRoom {
   }
 
   #wait(number: number, ticket: string): Answer {
-    const people = Math.max(this.#place(number) - this.#place(this.#door), 1);
+    const people = Math.max(this.#place(number) - this.#place(this.#door) - this.#empty.between(this.#door, number), 1);
     return { turn: false, ahead: people - 1, askAgainInSeconds: Math.min(Math.max(Math.ceil(people / this.#around.perSecond), 1), LONGEST_PAUSE), ticket };
   }
 
@@ -178,8 +230,15 @@ export class WaitingRoom {
   }
 }
 
-/** Opens the room for one server, and gives the check that a route puts in front of its handler. */
-export function openWaitingRoom(app: FastifyInstance, { queue, sales }: Pools, options: QueueOptions): preHandlerAsyncHookHandler {
+export interface Door {
+  /** A route puts this in front of its handler. Whoever has to wait gets no further. */
+  takeTurn: preHandlerAsyncHookHandler;
+  /** Whoever sent this request gets their final answer without a turn, so their number in line is free. */
+  leave: (request: FastifyRequest) => void;
+}
+
+/** Opens the room for one server. */
+export function openWaitingRoom(app: FastifyInstance, { queue, sales }: Pools, options: QueueOptions): Door {
   const room = new WaitingRoom({
     ...options,
     isBusy: () => sales.waiting >= sales.options.max,
@@ -202,10 +261,10 @@ export function openWaitingRoom(app: FastifyInstance, { queue, sales }: Pools, o
   });
   app.addHook('onClose', (_app, done) => { clearInterval(timer); done(); });
   app.decorateReply('ticketIfBusy', undefined);
-  return async (request, reply) => {
-    const { 'idempotency-key': anyCase, [TICKET]: ticket } = request.headers;
-    const key = String(anyCase).toLowerCase();
-    const answer = await room.ask(key, ticket as string | undefined);
+  const read = ({ headers }: FastifyRequest) => [String(headers['idempotency-key']).toLowerCase(), headers[TICKET] as string | undefined] as const;
+  const takeTurn: preHandlerAsyncHookHandler = async (request, reply) => {
+    const [key, ticket] = read(request);
+    const answer = await room.ask(key, ticket);
     reply.header(TICKET, answer.ticket); // On every answer from here on, so that nobody who repeats a request loses their place.
     if (answer.turn) {
       reply.ticketIfBusy = room.renew(key, answer.ticket);
@@ -214,4 +273,5 @@ export function openWaitingRoom(app: FastifyInstance, { queue, sales }: Pools, o
     const { ahead, askAgainInSeconds } = answer;
     return reply.code(202).header('retry-after', String(askAgainInSeconds)).send({ status: 'queued', ahead, askAgainInSeconds, ticket: answer.ticket });
   };
+  return { takeTurn, leave: (request) => { room.leave(...read(request)); } };
 }

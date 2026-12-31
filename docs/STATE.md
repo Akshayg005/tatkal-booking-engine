@@ -41,7 +41,9 @@
   and fewer were left without a final answer. No answer time that a buyer sees counts as a gain, because the runs before the change differ too much from each other, or the change is too small. The time to get a
   place in line at 400 a second was expected to fall below half a second, and did not. The numbers will be measured again for BENCHMARKS.md.
   The waiting room (0022) is built. Its first audit and attack led to changes: everybody keeps their place after `busy`, a crash or a forged number. The server now opens its database connections before it takes requests,
-  and keeps them (0024). The load tool plays people who wait in the room. It lets in 100 people a second, which is only a starting point. Next: the measurements with it, a second audit and attack, and the memory for "sold out" (0023).
+  and keeps them (0024). The load tool plays people who wait in the room. It lets in 100 people a second, which is only a starting point. First runs with it showed that nearly
+  everybody stood in line only to hear "sold out". Now they hear it at once from memory, before they take a number (0023), and the door skips the numbers of those who left (0022). Next: an audit and an attack of this change,
+  the cause of single stalls of one to three seconds that these runs showed, and then all measurements again.
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates

@@ -16,7 +16,7 @@ interface AppOptions {
   logger: false | Pick<FastifyLoggerOptions, 'level' | 'stream'>;
   holdSeconds?: number;
   paymentSecret: string; // Shared with the payment provider.
-  queue: QueueOptions | false; // The waiting room in front of new bookings (0022). Only tests of something else do without it.
+  queue: QueueOptions | false; // The waiting room in front of new bookings (0022), with the memory for "sold out" (0023). Only tests of something else do without it.
   allowedHosts?: string[]; // The names under which the server answers. Normally only those of this machine.
 }
 
@@ -50,7 +50,7 @@ export function buildApp({ pools, logger, holdSeconds, paymentSecret, queue, all
   for (const pool of all) surviveLostConnections(pool, (reason) => app.log.error({ reason }, 'lost a database connection'));
   closeCleanly(app, () => Promise.all([...all].map((pool) => pool.end())));
   addHealthRoute(app, pools.health);
-  addBookingRoutes(app, pools, { holdSeconds, takeTurn: queue && openWaitingRoom(app, pools, queue) });
+  addBookingRoutes(app, pools, { holdSeconds, door: queue && openWaitingRoom(app, pools, queue) });
   addPaymentRoutes(app, pools.payments, paymentSecret);
   return app;
 }

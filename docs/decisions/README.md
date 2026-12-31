@@ -49,5 +49,5 @@ For each of the 2-3 options: cost, failure mode, and what we would measure.
 - [0020: A freed berth goes to the first in line whose whole journey fits](0020-waitlist-first-who-fits.md) (provisional)
 - [0021: The rush is made by our own load tool, which sends at fixed times](0021-own-load-tool.md) (provisional)
 - [0022: In the rush, a waiting room lets people in by number](0022-waiting-room.md) (provisional)
-- [0023: The server remembers the timetable and "sold out" in its own memory, and never a free berth](0023-what-is-cached.md) (provisional)
+- [0023: The server remembers "sold out" in its own memory, and never a free berth](0023-what-is-cached.md) (provisional)
 - [0024: One server process, and database connections of their own for each kind of work](0024-one-process-and-separate-pools.md) (provisional)

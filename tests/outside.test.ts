@@ -20,8 +20,12 @@ const DATABASE = 'booking_test_outside'; // Of its own, because other tests empt
 const OUTSIDE_SECRET = 'only-for-the-tests-as-well';
 
 async function listen(t: TestContext, server: http.Server): Promise<string> {
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  // fetch() refuses some ports with "bad port". The highest is 10080, and Windows hands out free ports from 1024 on.
+  for (let port = 0; port <= 10_080; port = portOf(server)) {
+    if (server.listening) { server.close(); await once(server, 'close'); }
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+  }
   t.after(() => { server.closeAllConnections(); server.close(); });
   return `http://127.0.0.1:${portOf(server)}`;
 }

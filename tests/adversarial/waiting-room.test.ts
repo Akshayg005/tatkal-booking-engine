@@ -30,7 +30,7 @@ async function openServer(t: TestContext, perSecond: number, berths = 50) {
   const pools = createPools(appDatabase(DATABASE));
   const app = buildApp({ pools, logger: false, paymentSecret: PAYMENT_SECRET, queue: { perSecond, secret: QUEUE_SECRET } });
   t.after(() => app.close());
-  const train = await addTrain({ stations: ['A', 'B'], berths }, DATABASE);
+  const train = await addTrain({ stations: ['A', 'B', 'C'], berths }, DATABASE);
   const buy = (key: string = randomUUID(), ticket?: unknown, change: object = {}) => app.inject({
     method: 'POST', url: '/bookings', headers: { 'idempotency-key': key, ...(typeof ticket === 'string' && { 'queue-ticket': ticket }) },
     payload: { train, date: DATE, class: 'SL', from: 'A', to: 'B', passengerName: 'Asha', ...change },
@@ -101,8 +101,9 @@ const numberOn = (answer: LightMyRequestResponse) => {
   return Number(ticket.split('.')[0]);
 };
 
-test('every answer to somebody who has a number carries their ticket, and a request that is refused as wrong carries none', { timeout: 20_000 }, async (t) => {
+test('every answer to somebody who has a number carries their ticket, and a request that is refused as wrong or answered from memory carries none', { timeout: 20_000 }, async (t) => {
   const { pools, buy } = await openServer(t, 5, 1);
+  const buyTheRest = () => buy(undefined, undefined, { from: 'B', to: 'C' }); // Still free, so nobody remembers this journey as sold out.
   const calm = () => sleep(1_000); // So that everybody walks straight in.
   const key = randomUUID();
   const wrong = await buy(undefined, undefined, { class: 'x' });
@@ -113,13 +114,15 @@ test('every answer to somebody who has a number carries their ticket, and a requ
   answers.push(await buy(key, undefined, { passengerName: 'Meera' }));
   await calm();
   answers.push(await buy());
+  const remembered = await buy(); // The server does not even ask for a number (0023).
+  assert.deepEqual([remembered.statusCode, remembered.headers['queue-ticket']], [409, undefined]);
   await calm();
-  answers.push(await whileFull(pools.sales, buy));
+  answers.push(await whileFull(pools.sales, buyTheRest));
   await calm();
   await asOwner((owner) => owner.query('ALTER TABLE bookings RENAME TO away'), DATABASE);
-  answers.push(await buy());
+  answers.push(await buyTheRest());
   await asOwner((owner) => owner.query('ALTER TABLE away RENAME TO bookings'), DATABASE);
-  answers.push(...await Promise.all([buy(), buy()]));
+  answers.push(...await Promise.all([buyTheRest(), buyTheRest()]));
   assert.deepEqual(answers.slice(0, 5).map(({ statusCode }) => statusCode), [201, 422, 409, 503, 500]);
   assert.ok(answers.some(({ statusCode }) => statusCode === 202));
   assert.equal(new Set(answers.map(numberOn)).size, answers.length, 'everybody must have a number of their own');
@@ -129,14 +132,18 @@ test('every answer to somebody who has a number carries their ticket, and a requ
 
 test('"busy" starts the minute of a turn anew, also for whoever wants to join a waitlist, and no other answer does', { timeout: 20_000 }, async (t) => {
   const { pools, buy } = await openServer(t, 20, 1);
-  assert.equal((await buy()).statusCode, 201);
+  const owner = randomUUID();
+  const sold = await buy(owner);
+  assert.equal(sold.statusCode, 201);
   await sleep(500);
   const key = randomUUID();
-  const first = await buy(key, undefined, { waitlist: false });
+  const first = await buy(key);
   assert.equal(first.statusCode, 409);
-  for (let i = 0; i < 3; i += 1) { await sleep(500); await buy(); } // The door moves on.
-  const again = await buy(key, first.headers['queue-ticket'], { waitlist: false });
-  assert.deepEqual([again.statusCode, numberOn(again)], [409, numberOn(first)]);
+  for (let i = 0; i < 3; i += 1) { await sleep(500); await buy(undefined, undefined, { from: 'B', to: 'C', waitlist: true }); } // The door moves on.
+  for (const [change, statusCode] of [[{}, 201], [{ passengerName: 'Meera' }, 422]] as const) {
+    const again = await buy(owner, sold.headers['queue-ticket'], change);
+    assert.deepEqual([again.statusCode, numberOn(again)], [statusCode, numberOn(sold)]);
+  }
   const busy = await whileFull(pools.joining, () => buy(key, first.headers['queue-ticket'], { waitlist: true }));
   assert.equal(busy.statusCode, 503);
   assert.ok(numberOn(busy) >= numberOn(first) + 3, 'the turn must count from now on');

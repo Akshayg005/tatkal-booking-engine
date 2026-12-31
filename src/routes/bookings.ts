@@ -1,7 +1,9 @@
-import type { FastifyInstance, FastifyReply, preHandlerAsyncHookHandler } from 'fastify';
-import { book, cancelBooking, findBooking, type BookingRefusal, type NewBooking } from '../bookings.ts';
-import { refuseWhenBusy, type Pools } from '../db.ts';
+import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from 'fastify';
+import { book, cancelBooking, findBooking, hasBooking, type BookingRefusal, type Journey, type NewBooking } from '../bookings.ts';
+import { Busy, refuseWhenBusy, type ImpatientPool, type Pools } from '../db.ts';
 import { NO_FIELDS } from '../route-rules.ts';
+import { openSoldOut, type SoldOut } from '../sold-out.ts';
+import type { Door } from '../waiting-room.ts';
 
 const text = { type: 'string' };
 // The format alone also accepts "urn:uuid:" in front, which PostgreSQL does not.
@@ -72,15 +74,27 @@ const REFUSALS: Record<BookingRefusal, { status: number; message: string }> = {
 
 interface BookingOptions {
   holdSeconds?: number | undefined;
-  takeTurn: preHandlerAsyncHookHandler | false; // Whoever has to wait in the waiting room gets no further than this.
+  door: Door | false; // The waiting room (0022), and the memory for "sold out" in front of it (0023).
 }
 
-export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers }: Pools, { holdSeconds, takeTurn }: BookingOptions): void {
-  app.post<{ Body: NewBooking; Headers: { 'idempotency-key': string } }>('/bookings', {
+type BookingRequest = { Body: NewBooking; Headers: { 'idempotency-key': string } };
+
+export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers, memory }: Pools, { holdSeconds, door }: BookingOptions): void {
+  const soldOut = door && openSoldOut(app, memory);
+  const working = new Map<string, number>(); // The keys of the bookings that are being made right now, and how many copies of the request are doing it.
+  const count = (key: string, change: 1 | -1) => {
+    const copies = (working.get(key) ?? 0) + change;
+    if (copies === 0) working.delete(key);
+    else working.set(key, copies);
+  };
+  app.post<BookingRequest>('/bookings', {
     schema: { querystring: NO_FIELDS, headers, body: newBooking, response: { 201: booking, 202: queued } },
-    preHandler: [...(takeTurn ? [takeTurn] : []), refuseWhenBusy(sales)],
+    preHandler: [...(soldOut ? [answerFromMemory(soldOut, door, memory, working), door.takeTurn] : []), refuseWhenBusy(sales)],
   }, async (request, reply) => {
-    const result = await book(sales, request.body, request.headers['idempotency-key'], { holdSeconds, line: joining });
+    const { body: wanted, headers: { 'idempotency-key': key } } = request;
+    const foundNothing = soldOut ? (journey: Journey, startedAt: number) => { soldOut.learn(wanted, { ...journey, train: wanted.train, class: wanted.class }, startedAt); } : undefined;
+    count(key.toLowerCase(), 1);
+    const result = await book(sales, wanted, key, { holdSeconds, line: joining, foundNothing }).finally(() => { count(key.toLowerCase(), -1); });
     if (typeof result !== 'string') return reply.code(201).send(result);
     const { status, message } = REFUSALS[result];
     return reply.code(status).send({ error: result, message });
@@ -93,6 +107,29 @@ export function addBookingRoutes(app: FastifyInstance, { sales, joining, buyers 
   app.post<{ Params: { id: string } }>('/bookings/:id/cancel', {
     schema: { querystring: NO_FIELDS, params: bookingId, body: { type: 'null' }, response: { 200: booking } }, preHandler: refuseWhenBusy(buyers),
   }, async (request, reply) => await cancelBooking(buyers, request.params.id) ?? noSuchBooking(reply));
+}
+
+/** Tells people at once that their journey was sold out a moment ago, before they take a number in the waiting room (0023). */
+function answerFromMemory(soldOut: SoldOut, door: Door, pool: ImpatientPool, working: ReadonlyMap<string, number>): preHandlerAsyncHookHandler {
+  return async (request, reply) => {
+    const { body: wanted, headers: { 'idempotency-key': key } } = request as FastifyRequest<BookingRequest>;
+    if (wanted.waitlist || !soldOut.has(wanted)) return;
+    // Whoever has a booking with this key, or is just getting one, must hear of it (I3). That is what the usual way does.
+    if (working.has(key.toLowerCase()) || await hasBookingOrBusy(pool, key, request)) return;
+    door.leave(request);
+    const { status, message } = REFUSALS.sold_out;
+    return reply.code(status).send({ error: 'sold_out', message });
+  };
+}
+
+/** Without a sure answer, nobody may hear "sold out". */
+async function hasBookingOrBusy(pool: ImpatientPool, key: string, { log }: FastifyRequest): Promise<boolean> {
+  try {
+    return await hasBooking(pool, key);
+  } catch (error) {
+    if (!(error instanceof Busy)) log.error({ err: error }, 'cannot look for the key of a booking');
+    throw new Busy();
+  }
 }
 
 function noSuchBooking(reply: FastifyReply): FastifyReply {

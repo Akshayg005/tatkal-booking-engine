@@ -35,6 +35,13 @@ export interface Booking {
   holdExpiresAt?: string;
 }
 
+interface BookOptions {
+  holdSeconds?: number | undefined;
+  line?: Pool;
+  tryOnce?: typeof tryToBook;
+  foundNothing?: ((journey: Journey, startedAt: number) => void) | undefined;
+}
+
 export type BookingRefusal = 'no_such_train' | 'no_such_journey' | 'sold_out' | 'just_sold' | 'key_reused';
 
 // Dates leave PostgreSQL as text, because pg would turn them into a moment in the server's own time zone.
@@ -52,15 +59,30 @@ const DESCRIBE_BOOKING = `
   JOIN stops t ON t.train_number = k.train_number AND t.position = k.to_stop`;
 
 /**
+ * The berths b that are free for a whole journey. The values are pieces of SQL. A sale and the memory for "sold out" (0023) share this, so that they cannot disagree.
+ * NOT IN makes one list of the taken berths and looks each berth up in it. With NOT EXISTS, PostgreSQL compared every berth with every booking when it had last counted
+ * the table before the sale (0024). One NULL in the list would make every berth look taken.
+ * The CASE says nothing new. It is the key of the index taken_by_run, from which PostgreSQL knows how many berths are taken on this run (migration 0016).
+ */
+export const FREE_BERTHS = (journey: { run: string; train: string; class: string; from: string; to: string }): string => `
+      FROM berths b
+      WHERE b.train_number = ${journey.train} AND b.class = ${journey.class} AND b.id NOT IN (
+        SELECT k.berth_id FROM bookings k
+        WHERE k.run_id = ${journey.run} AND CASE WHEN k.status IN ('held', 'confirmed') THEN k.run_id END = ${journey.run}
+          AND k.segments && int4range(${journey.from}, ${journey.to}) AND k.status IN ('held', 'confirmed') AND k.berth_id IS NOT NULL
+      )`;
+
+/**
  * Holds a berth that is free for the whole journey: the first one, or a random one after losing a race for it (0014).
  * The buyer now has holdSeconds to pay.
  * If no berth is free and the buyer wants to wait, they join the waitlist (0020).
  * A key that already has a booking gives that booking again, so sending a request twice never books twice (I3).
  * "line" has the connections for joining the waitlist, which can take longer (0024).
+ * "foundNothing" hears of every search that found no free berth, and when it started.
  * Only the benchmark passes tryOnce, to compare other ways to handle the race.
  */
 export async function book(
-  pool: Pool, wanted: NewBooking, key: string, { holdSeconds = HOLD_SECONDS, line = pool, tryOnce = tryToBook } = {},
+  pool: Pool, wanted: NewBooking, key: string, { holdSeconds = HOLD_SECONDS, line = pool, tryOnce = tryToBook, foundNothing }: BookOptions = {},
 ): Promise<Booking | BookingRefusal> {
   const start = performance.now();
   const checkTime = (kind: keyof typeof LAST_START) => {
@@ -71,7 +93,10 @@ export async function book(
     const client = await pool.connect();
     let broken: Error | undefined;
     try {
-      return await tryOnce(client, journey as Journey, wanted, key, choice, holdSeconds);
+      const startedAt = performance.now();
+      const answer = await tryOnce(client, journey as Journey, wanted, key, choice, holdSeconds);
+      if (answer === 'sold_out') foundNothing?.(journey as Journey, startedAt);
+      return answer;
     } catch (error) {
       // Somebody else's sale of this berth, or a copy of this request, takes too long. Nothing was saved, so this is a lost race like any other.
       if ((error as { code?: string }).code === '55P03') return 'just_sold';
@@ -113,16 +138,7 @@ export async function tryToBook(
     WITH earlier AS (
       SELECT * FROM bookings WHERE idempotency_key = $7
     ), free AS (
-      SELECT b.id
-      FROM berths b
-      -- NOT IN makes one list of the taken berths and looks each berth up in it. With NOT EXISTS, PostgreSQL compared every berth with every booking when it had last counted
-      -- the table before the sale (0024). One NULL in the list would make every berth look taken.
-      WHERE b.train_number = $2 AND b.class = $3 AND b.id NOT IN (
-        SELECT k.berth_id FROM bookings k
-        -- The CASE says nothing new. It is the key of the index taken_by_run, from which PostgreSQL knows how many berths are taken on this run (migration 0016).
-        WHERE k.run_id = $1 AND CASE WHEN k.status IN ('held', 'confirmed') THEN k.run_id END = $1
-          AND k.segments && int4range($4, $5) AND k.status IN ('held', 'confirmed') AND k.berth_id IS NOT NULL
-      )
+      SELECT b.id ${FREE_BERTHS({ run: '$1', train: '$2', class: '$3', from: '$4', to: '$5' })}
       ORDER BY CASE WHEN $8 THEN random() END, b.coach, b.number
       LIMIT 1
     ), new AS (
@@ -162,7 +178,7 @@ async function joinLine(pool: Pool, journey: Journey, wanted: NewBooking, key: s
   return rows[0] && withoutGaps(rows[0]);
 }
 
-async function hasBooking(pool: Pool, key: string): Promise<boolean> {
+export async function hasBooking(pool: Pool, key: string): Promise<boolean> {
   const { rowCount } = await pool.query('SELECT FROM bookings WHERE idempotency_key = $1', [key]);
   return rowCount === 1;
 }

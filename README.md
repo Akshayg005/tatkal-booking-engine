@@ -106,7 +106,8 @@ This line is only for asking. The waitlist below is the one for a berth.
 
 ## When the train is sold out
 
-The answer is then `409 sold_out`. To wait for a berth, add `"waitlist": true` to the request. If a berth is free after all, you get it at once. If not, the
+The answer is then `409 sold_out`. In a rush, the server remembers this for up to two seconds, so a berth that has just become free is found a moment later. Whoever hears it while standing in the waiting room gives up
+their place there, and the ticket no longer counts. To wait for a berth, add `"waitlist": true` to the request. If a berth is free after all, you get it at once. If not, the
 answer has the status `waiting` and no coach or berth. As soon as a booking on this train is cancelled or runs out, its berth goes to the first in line
 whose whole journey fits. That person gets a message, and has 30 minutes to pay. Whoever cancels while they wait leaves the line.
 

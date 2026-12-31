@@ -23,7 +23,7 @@ A waiting room, with load shedding behind it for whatever still goes wrong. A ra
 
 What happens to `POST /bookings`, in this order:
 
-1. **Sold out a moment ago?** Then the answer is `sold_out` at once, without a number (0023).
+1. **Sold out a moment ago?** Then the answer is `sold_out` at once, without a number (0023). Whoever hears it while standing in line gives up their number.
 2. **Your turn?** Every request gets the next number. A door number rises at a fixed rate, but never beyond the last number given out. When nobody waits, everybody walks straight
    in, up to a tenth of a second's worth of people at once. `202` with the status `queued` tells the others how many are ahead, when to ask again, and gives them a ticket.
 3. **Asking again** is the same request, with the same key and the ticket in the header `queue-ticket`. If the door number has reached it, the request goes on.
@@ -31,19 +31,21 @@ What happens to `POST /bookings`, in this order:
    Somebody new hears `queued` meanwhile, not `busy`.
 
 **Every answer carries the ticket,** in the header `queue-ticket`, from the moment a request has a number: also `201`, `409`, `422`, `500` and `503`, and also for somebody who walked straight in. Otherwise whoever
-walks straight in and then hears `busy` would come back without a number, and end up behind everybody who came later. Only a request that is refused as wrong (`400`) has no number and no ticket.
+walks straight in and then hears `busy` would come back without a number, and end up behind everybody who came later. Only a request that is refused as wrong (`400`) or answered from memory (`409` with `sold_out`, 0023) has no number and no ticket.
 
 - **Fairness:** first come, first served, by the moment the request reached the server. Asking more often does not help. A turn stays open for a minute after it has
   come, so that nobody can collect numbers now and use them all later. Then a new number is needed.
 - **One room for all trains.** What it protects is the database, and all trains share that. So somebody who wants a quiet train waits behind the crowd of the popular one. That should
   not last: the popular train is full within seconds, and then its crowd hears "sold out" without taking up the database. It is measured: some of the simulated users
-  want another train, and their wait is reported separately. If it is long, every train run gets a door of its own.
+  want another train, and their wait is reported separately. In the first rush it was as long as for everybody else. The door now skips empty numbers (see below). That ends the waiting behind nobody, but **not the waiting behind the crowd**:
+  whoever wants the quiet train still stands behind those who want the waitlist of the popular one. A line for each train run, all sharing one speed, would end that too. It can still be added, and Gate 5 has to rebuild the numbers anyway. Whether the
+  crowd of one train may make everybody else wait is for Akshay to decide.
 - **A repeat after a lost answer** should carry the ticket again, and then goes straight on for as long as the turn is open. If the ticket is gone or its minute is over, the repeat gets
   a new number and hears `queued`. If the lost answer was the very first one, the buyer never had a ticket, so it costs them their place in line, but never a second booking. When its turn comes, it gets the booking it already has, never a second one (I3). Meanwhile the hold runs on, and may be over by
   then. The buyer then hears `expired`.
 - **The ticket is signed,** with a secret that has its own setting and its own purpose in the signature, like those for payments and jobs (0017). It holds the number and the time it was given
-  out, and the signature covers the key as well. So it can be neither made up nor shared, and it says nothing about the booking. The server remembers no people, only a few numbers. 100,000 people
-  waiting cost it nothing. A ticket that is wrong or too old counts as none: a new number at the end of the line, not an error.
+  out, and the signature covers the key as well. So it can be neither made up nor shared, and it says nothing about the booking. The server remembers no people, only a few numbers, and one bit for each number
+  in line that has become empty. 100,000 people waiting cost it a few kilobytes. A ticket that is wrong or too old counts as none: a new number at the end of the line, not an error.
 - **After a restart** the numbers go on where they were. Once a second, the server saves the door number, the last number given out, and a higher one that it will not pass until the
   next save. So tickets stay good and keep their order, and at most a second of progress is lost.
 - **If the database is away for a moment,** the door stops, and people keep waiting instead of failing.
@@ -69,6 +71,14 @@ walks straight in and then hears `busy` would come back without a number, and en
   when the door reaches the last number that is known to be given out, it jumps over the rest. Otherwise a rest of 1,000 would keep the first buyer waiting for ten seconds although nobody is there. Those who did
   come in that last second may then all go on at once. If that is too many, the door stops, and they hear `busy` and keep their turn. If nobody known is waiting, the jump happens while the server starts, so
   the first buyer never hears `queued` for nothing.
+- **Empty numbers cost no time.** A popular train is full within seconds, and tens of thousands have a number by then. They hear "sold out" the next time they ask, and leave. If the door walked past their numbers at its
+  usual speed, everybody behind them would wait for minutes behind nobody. So whoever hears `sold_out` from memory and shows a good ticket empties the number on it, and the door skips it without using up its speed.
+  - Only the owner of a ticket can do that, because the signature covers the key, and only while the number is in line. A turn that has come stays open for its minute.
+  - An emptied ticket counts as none, also after the door has passed its number. Otherwise somebody could take thousands of numbers, empty them all to speed up the door, and then use them as thousands of open turns.
+    Whoever asks again with it gets a new number at the end of the line, unless the answer is "sold out" once more.
+  - Empty numbers do not count in `ahead` and `askAgainInSeconds`.
+  - The marks are only in memory. After a restart, the door walks past these numbers at its usual speed. Nobody loses a place through that.
+    Numbers from before the restart cannot be emptied any more either: a ticket that was renewed with `busy` has the number of the door, and after a crash that number may be in line again, in the hands of somebody else.
 - **Skipped numbers are nobody,** so they do not count in `ahead` and `askAgainInSeconds`. Otherwise the first new buyer after a crash would stay away far longer than the real line takes, and people who came later would get in first.
 - **The reserve shrinks when it is quiet.** The saved numbers cannot go down, so the server's own numbers go up instead: when nobody waits and the reserve is more than four seconds' worth, the last number and
   the door move up together until one second's worth is left. While people wait it cannot shrink, because the numbers in between would then stand in their line.
@@ -99,10 +109,28 @@ The line begins anew (tried with the whole system on 2026-12-30). Everybody who 
 - **After a crash in a sudden crowd,** everybody from the last second may come in at once and without an order among themselves. In one attack, that was about 2,100 of 3,000 people. All of them were served,
   the last one 47 seconds after the start, and many heard `busy` in between. That is the price of not saving every single number.
 - **Two crashes within one line:** the second start no longer knows which numbers the first one skipped. They count as people then, and the door needs time to walk past them: a second for every `QUEUE_PER_SECOND` of them.
-- **People who never come back** still use up their turn. It costs little: at 100 people a second, all 576 berths were held after 6.4 seconds if everybody comes back, after 11.7 seconds if half of them
+- **People who never come back** still use up their turn. Selling the berths takes little longer through that: at 100 people a second, all 576 berths were held after 6.4 seconds if everybody comes back, after 11.7 seconds if half of them
   are gone, and after 57 seconds if 90% are gone. These numbers come from a simulation in invented time, in which a sale costs nothing.
+  **The wait in line is another matter,** because they hold up everybody behind them. In a model with a door of 200 and 90% of 100,000 people gone, half of the buyers for a quiet train waited for about 4 minutes, and with 10% gone for 1.5. Letting the door run faster when few turn up would help, but see below.
 - **A clock that is set** more than an hour forward or back makes every ticket too old or too new, and costs everybody in line their place.
 - **`ahead` is public** on purpose (SEC-047): a buyer wants to know how long it will take. It also tells anybody who sends one request how many people are waiting.
+
+### Why the door skips empty numbers, and does not simply run faster
+
+Three ways were compared in a model in invented time: 100,000 people in a minute, a door of 200 a second, 30% want the waitlist, 1% a quiet train. The train is full after about 2,300 sales. A sale costs nothing in this model.
+
+| Way | Last answer after | Wait for the quiet train, half / 99% | Most people let in within one second | The same if somebody takes 20,000 numbers and uses them all at once |
+|---|---|---|---|---|
+| The door walks past every number | 278 s | 179 s / 217 s | 380 | 364 |
+| It runs up to ten times as fast while few of those let in turn up | 94 s | 30 s / 33 s | 1,074 | 20,168 |
+| A line for each train run, all sharing one speed | 288 s | 1 s / 1 s | 380 | 371 |
+| **It skips numbers that are known to be empty** | 177 s | 78 s / 116 s | 380 | 2,421 |
+| For comparison: a door that knows at once who will hear "sold out" | 163 s | 64 s / 102 s | 1,028 | 5,226 |
+
+- **Running faster** is quick only because it lets in more people than the database can serve. People ask again up to 30 seconds later, so the door learns too late that it was too fast. And it can be tricked: take many numbers, stay away until the
+  door runs fast, then come all at once.
+- **A line for each run** is best for the quiet train, but people who want the waitlist of the full train still stand behind empty numbers.
+- **Skipping** comes close to the best possible. What remains of the wait are people who are really there: about 15,000 at 200 a second.
 
 **A limit of one server.** Two servers at once, as after a crash with an overlapping start, or as planned for Gate 5, would each count for themselves and give out the same numbers, and take the higher numbers of the other one for none. That breaks the order
 of the line, but none of the promises I1 to I6: the room only decides when somebody may ask. Gate 5 has to solve it.
