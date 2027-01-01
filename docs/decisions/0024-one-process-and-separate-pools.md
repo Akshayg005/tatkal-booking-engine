@@ -92,7 +92,10 @@ The pools only help if each connection is free again soon. Before the waiting ro
     right, but PostgreSQL does not use them for the price of an index.
   - **The price.** One more index to write. A hold took 1.25 ms with it and 1.18 ms without, a cancellation 1.43 and 1.46 ms (3,000 of each, median of 3 runs, without waiting for the disk). The runs differed by more than that.
     On a full train with 86,400 taken parts, searching for a single part took 18 ms instead of 14.
-  - **How it was measured.** PostgreSQL in a container with 2 processor cores and 1 GB, one asker, median of 7. Ended bookings still have to be removed some day (SEC-018), because they fill the disk.
+  - **The slow search could not be repeated on 2027-01-01.** `npm run bench:search` fills the table the same way, and the search from before the index no longer reads the whole table. Neither did the program code from before the index. Why it did in December is not known.
+    PostgreSQL still expects 177,000 taken parts. But it prices its old index at 45,362 while the table has not been cleaned yet, and reading everything at 55,515, so it stays just below the edge. With the new index, the price is 9,198. After cleaning, both are about the same (9,293 and 9,697).
+    **So the index is shown to keep the search away from that edge.** It is also a little quicker when eight buyers at once want the whole journey: 20 to 28% more searches a second in three runs. For random parts of the journey there is no difference. It stays, because its price is small, and the edge is real.
+  - **How it was measured in December.** PostgreSQL in a container with 2 processor cores and 1 GB, one asker, median of 7. Ended bookings still have to be removed some day (SEC-018), because they fill the disk.
 
 ## Akshay's reasoning
 

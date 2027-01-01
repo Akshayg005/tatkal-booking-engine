@@ -127,6 +127,7 @@ You also need [Node.js](https://nodejs.org/en/download) 24.24 or a later 24.x ve
 | `node tests/smoke.ts` | Follows one booking through the running service, from the hold to the refund |
 | `npm run rush` | Plays 100,000 people who want a berth on one train in the same minute, and prints how long they waited, second by second. Runs in containers of its own. `-- --short` does the same for 20 seconds |
 | `npm run bench` | Compares five ways to handle buyers who race for the same berths. Takes about 6 minutes |
+| `npm run bench:search` | Measures the search for a berth on a train with 600,000 cancelled bookings. Takes about 6 minutes, in a database container of its own that is removed afterwards |
 | `npm run chaos` | Kills servers, workers and PostgreSQL again and again while simulated buyers hold, pay, cancel and wait in line, then checks that nothing was lost or done twice. Takes about a minute and a half, in a database container of its own that is removed afterwards |
 | `npm run lint` | Looks for common mistakes, such as a forgotten `await` |
 | `npm run typecheck` | Checks the types |

@@ -61,6 +61,7 @@ flowchart LR
 | Worker | [worker.ts](../src/worker.ts) is the program, [jobs.ts](../src/jobs.ts) does the work, [repeat.ts](../src/repeat.ts) repeats it; its columns are in [0006-worker.sql](../migrations/0006-worker.sql), and its database user is in [0008-worker-user.sql](../migrations/0008-worker-user.sql) |
 | Payment provider and messages to passengers, both simulated in one program | [outside.ts](../simulated/outside.ts); [start.ts](../simulated/start.ts) starts it with its settings |
 | Benchmark of the races (not part of the server) | [race.ts](../bench/race.ts) runs it, [strategies.ts](../bench/strategies.ts) holds the five ways |
+| Benchmark of the search with many cancelled bookings (not part of the server) | [search.ts](../bench/search.ts), in a database of its own |
 | Chaos run (not part of the server) | [run.ts](../chaos/run.ts) starts everything, kills it and restarts it; [check.ts](../chaos/check.ts) holds the rules that the data must obey afterwards. Tests: [chaos-check.test.ts](../tests/chaos-check.test.ts) |
 | Setup step | [setup.ts](../src/setup.ts), which uses [migrate.ts](../src/migrate.ts) to apply only the files that are new, and [demo-train.sql](../demo/demo-train.sql). At the end it runs `ANALYZE`, so that PostgreSQL knows how large the tables are. Whoever loads more trains must do that too |
 | Connections to the database | [db.ts](../src/db.ts) |

@@ -16,6 +16,7 @@
     "test:invariants": "node tests/invariants.test.ts",
     "pretest:invariants": "npm run pretest",
     "bench": "node bench/race.ts",
+    "bench:search": "node bench/search.ts",
     "rush": "node bench/rush.ts",
     "chaos": "node chaos/run.ts",
     "prebench": "docker compose up --wait --detach db"
