@@ -80,3 +80,5 @@ metadata:
 - To see what each route does at its time limit: `LOCK TABLE bookings IN ACCESS EXCLUSIVE MODE` in an open transaction of an own database. Look at the log level too, not only at the answer (SEC-051).
 - For the door (SEC-049), measure how long newcomers wait with one key and with many keys. Without a line in front of it, a slow door hides behind a low number of newcomers.
 - Before a probe uses a booking, check that the booking really has an id: with the waiting room the answer may be 202 `queued`. Use the ticket first, or reading, cancelling and lock tests only return 400 and prove nothing.
+- Filling a table with rows that are born cancelled is not the same as holding and then cancelling them: the second leaves dead row versions, so the table is larger and PostgreSQL may choose another plan. Save the plan and the prices (EXPLAIN), not only the times, or nobody can explain later why a result does not come back (SEC-043).
+- The plan of Gate 5 was reviewed before it was built: 22 numbered points at the end of docs/SECURITY.md. Test them when the parts are built.

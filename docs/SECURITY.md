@@ -112,6 +112,11 @@ Twenty-third audit: 2026-12-31, on `b90f598` to `db4b8e4` (a warning for stateme
 - **The load tool and the chaos check, read, not tried:** everything they start, read or remove carries the name `tatkal-rush-<process id>`, and their database has a port of its own on 127.0.0.1. The change in the chaos check is one question to its own database. Two things reach further, and only by reading: `docker stats` lists all containers, of which the tool keeps its own, and `docker ps` puts the names of the other running
   containers, and the processor model, into the `--json` file. That is older than these commits. Look at the file before publishing it.
 
+Twenty-fourth audit: 2027-01-02, on `21086df` to `34e241e` (a door of 80 a second, the benchmark of the search, the documents of Gate 4), by reading, with one harmless request to the running server. No new finding in what is built. It corrected SEC-043, and added notes at SEC-015, SEC-048 and SEC-049.
+- **`bench/search.ts`, read, not run:** it starts one container with a name and passwords of its own and a random port on 127.0.0.1, fills it with invented data, and removes it with its volume at the end. It reaches nothing else. After Ctrl+C the container stays, and the first line that it prints says how to remove it.
+- **The documents** hold no secrets, and no names of the computer or of its folders.
+- **The records 0025 to 0028** are only a plan. What is missing in them is at the end of this file, [the plan of Gate 5](#the-plan-of-gate-5-read-before-it-is-built).
+
 For fixed findings, the location and evidence describe the code as it was before the fix.
 
 ### SEC-001: a slow client can hold a connection for 60 seconds, not 10
@@ -438,6 +443,8 @@ For fixed findings, the location and evidence describe the code as it was before
   `true`, because then anyone can forge an address. Settle this before per-address rate limits in Gate 4.
 - **Gate 2:** 2026-12-29, still open. Routes now see only the headers they declare. With `trustProxy` on, `request.ip` stays right, but inside a route
   `request.host` was empty and `request.protocol` was `http` instead of `https`, because Fastify reads both from the hidden headers. No route uses them today.
+- **For Gate 5:** 2027-01-02, on `34e241e`. A request from the laptop with `X-Forwarded-For: 6.6.6.6` is still logged with `172.18.0.1`, so a forged address is ignored. But a balancer in a container will most likely see that same address for everybody outside. Then `X-Forwarded-For` names Docker's gateway, and a limit for each address still cannot tell clients apart on this laptop. So do not
+  mark this as fixed because the header is set: test it with two clients that have addresses of their own. See [the plan of Gate 5](#the-plan-of-gate-5-read-before-it-is-built).
 
 ### SEC-016: a few buyers at the same moment stall every booking for seconds
 
@@ -982,6 +989,16 @@ For fixed findings, the location and evidence describe the code as it was before
   inserted by the owner. That one client can get there by booking and cancelling alone is an assumption.
 - **Suggested fix:** First find out which rows cause it. Then remove old cancelled and expired bookings (the job already wanted for SEC-018), so a run does not keep millions of dead rows. Consider a partial index, or splitting bookings by run, so the planner keeps to the index. The 16-second case in the note under 0024 needs `work_mem` far below the default; a client outside cannot set that, and `booking_app` can set it only for itself. The 16 seconds are not ruled out: 317 ms was measured with a small `work_mem` while the whole table was read anyway, and more rows, which could push the estimate past the limit in that note, were not tried.
 - **Re-tested:** 2026-12-30, nineteenth audit, on `9b7f190`, fixed by migration 0016 (an index keyed on the run only for held and confirmed bookings). Cause now isolated, with the old `tryToBook` as a control on the very same rows. On 1.2 million rows once PostgreSQL had counted them (about 600,000 cancelled on the hot run, 5,000 held, seven other full trains): the old search took 110 ms and finished 0 searches a second on 8 connections at the 1 s limit (32 timed out); the new one 3.4 ms, about 237 a second. With the index freshly added to an already-counted table, as 0016 does, and not analyzed since: old 267 ms, new 3.3 ms. On 2.76 million rows: old 51 ms, new 6.9 ms. Removing the seven other trains but keeping the cancelled rows brought the old search back to 18 ms, so the slow plan needs both many dead rows on the run and other runs full; the index fixes it in every case (new search 3 to 11 ms throughout). The first join on a fresh connection was 9 to 10 ms counted, and 44 to 96 ms only on the 2.76-million table (the insert into a huge table, not the search).
+- **Corrected:** 2027-01-02, twenty-fourth audit. The measurements above stay as they were taken, but they show less than the text says. On 2027-01-01, `npm run bench:search` did not find the slow search, not even with the program code from before the index (0024, and part 5 of [BENCHMARKS.md](BENCHMARKS.md)).
+  - **Shown:** in my set-up of 2026-12-30, the search without the index was slow once PostgreSQL had counted the table, and with the index it was quick on the very same rows. In every run so far, here and in the benchmark, the search with the index stayed far below its limit of a second.
+    PostgreSQL still expects about 177,000 taken parts without the index, instead of 5,184.
+  - **Not shown:** that so many cancelled bookings always make the old search slow. "The slow plan needs both many dead rows on the run and other runs full" and "the index fixes it in every case" are true for the set-ups that I tried, and no more. In the nineteenth audit I measured times and did not look at the plan, so "reads the whole table" comes from the
+    first measurement. That a client can cause it by booking and cancelling was an assumption from the start, and the benchmark, which cancels in that way, speaks against it.
+  - **An idea, not a cause:** the two tables were filled in different ways. I inserted the cancelled bookings as cancelled, once each. The benchmark first holds them and then cancels them, as in real life, which leaves about 600,000 dead versions of rows, so its table is about half as large again. That makes reading the whole table dearer: 55,515 in the benchmark, against
+    45,362 for the old index. By my own arithmetic it would be about 44,000 without the dead versions, which is just below the price of the index, and then PostgreSQL would read everything. 0024 noted 42,132 in December. It also fits that my old search became quicker again, 51 ms instead of 110, when I added 1.5 million cancelled bookings. Against it: the price of the old index may
+    be another one too in a table that was filled in my way, and I never wrote it down.
+  - **A cheap test, not done:** let `fill()` in `bench/search.ts` insert the bookings as cancelled, and print only the prices before `VACUUM`. That needs no timed rounds.
+  - **Status:** it stays fixed. The index keeps the search away from the edge, whatever pushed it over.
 
 ### SEC-044: a setting that the server's database user gives itself outlives the intruder
 
@@ -1040,6 +1057,10 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Re-tested:** 2026-12-31, twenty-second audit, on `793847b`, read, not tried: every request without a good ticket still gets the next number, also a second one with the same key. While the sales are busy the door goes at a tenth of its speed, so the same number of taken places then costs everybody up to ten times as long.
 - **Since `d3d42f0`:** 2026-12-31, twenty-third audit, on `db4b8e4`, read, not tried. The pause for people in line grows with the line, and the server counts every number that nobody has left. So one client that takes 40,000 numbers, which took under ten seconds in an earlier test, also moves the pause of everybody far back from 15 to 45 s up to 20 to 60 s. Whoever is near the front still hears the time until
   their turn. This is small beside the wait itself, and it is over when the line is short again.
+- **With a door of 80 (`e737a0c`):** 2027-01-02, twenty-fourth audit, on `34e241e`, read and calculated, not tried. Every number that a client takes and never uses costs the others a quarter more time: 46,000 of them are 9.6 minutes instead of 7.7, and ten times as long while the sales are busy. How fast a client can take them does not change.
+  - A ticket lasts an hour, and in an hour the door passes 288,000 numbers instead of 360,000. Whoever stands further back loses the place before the turn comes, and starts again at the end. At the speed measured on `9b7f190`, one client would need about a minute for that many, and afterwards only a little more than 80 numbers a second to keep it so. While the sales
+    are busy the door does 8 a second, and 28,800 numbers are enough, if it stays that slow for the hour.
+  - The severity stays the same. The step of the pause from 45 to 60 s does not depend on the door.
 
 ### SEC-049: one client whose turn has come can keep the door shut for everybody
 
@@ -1064,6 +1085,8 @@ For fixed findings, the location and evidence describe the code as it was before
   Turns collected on purpose were not part of this audit.
 - **Since `d3d42f0`:** 2026-12-31, twenty-third audit, on `db4b8e4`, read, not tried. A turn stays open for 90 open seconds instead of 60. So with a door of 100 a second, one client can have about 9,000 turns open at one moment instead of 6,000, and up to fifteen minutes to use them while the sales are busy. A turn that is renewed with `busy` still ends after an hour. The limits behind the door are the same as before.
   0022 has the measurement with 5,000 collected turns.
+- **With a door of 80 (`e737a0c`):** 2027-01-02, twenty-fourth audit, on `34e241e`, read and calculated, not tried. A little better and a little worse. One client can have about 7,200 turns open at one moment instead of 9,000. But when it slows the door down, 8 newcomers a second get in instead of 10. How many keys it takes to slow the door down does not change, because
+  that depends on the connections for sales.
 
 ### SEC-050: on a long train, the search for "sold out" takes longer than its limit, and then nobody hears it from memory
 
@@ -1099,6 +1122,46 @@ For fixed findings, the location and evidence describe the code as it was before
 - **Suggested fix:** Not tried: keep the answer `busy`, but write a warning or an error when a statement reaches its limit, at least for payments.
 - **Re-tested:** 2026-12-31, twenty-third audit, on `db4b8e4`, fixed by `bb8d2de`. With the bookings locked, a signed payment heard 503 after 2.0 s, and the log had two lines about it: an error (`a payment could not be stored in time`) with the number of the payment, and a warning with the code 57014 and the route. The same payment, sent again afterwards, confirmed its booking. The lines held no booking id, key, name or secret.
   - By reading: the error needs a payment message with a good signature, so outsiders cannot cause it. Warnings replace the notes that were written before, one for each refusal, and the few connections with their time limits keep them rare. A payment that finds no free connection still leaves only a note, but then the payments that hold the connections leave errors.
+
+## The plan of Gate 5, read before it is built
+
+2027-01-02, twenty-fourth audit, on the records 0025 to 0028 at `34e241e`. These are no findings, because nothing of it exists. The severity says what each would be if it were built without the point: on this laptop, and once deployed. What is said about HAProxy and NATS comes from memory where the records do not say it, so it has to be checked in their
+manuals first. The audit after each step tests these points.
+
+### The one line (0025)
+
+1. **No crowd after a pause (Medium, High).** The record moves the door by all the time since the last change. After a quiet night, a database that was away, or a clock that jumps ahead, that lets in everybody at once. Keep both limits of today: at most a second for each step, and a quiet time does not add up.
+2. **An emptied ticket must never become a turn on another server (Medium, High).** The door passes an empty number for free. If another server still takes its ticket for good, a client can take numbers, hear "sold out", and use the tickets elsewhere: turns that the door never counted. The record names the mistake, but not that it gets around the speed of the door. So check it in the
+   database when the turn is granted, or count an emptied number like any other until all servers know it.
+3. **The row must not be held while a program thinks (Medium, Medium).** With lock, time and change in separate steps, a server that freezes in between keeps the row until PostgreSQL ends its transaction, after 5 s today, and nobody gets a number. Do it all in one call to a function in the database, or give this connection a much shorter limit.
+4. **The parts of the door never add up to more than the whole (Medium, Medium).** An old and a new process of the same server can both be alive for two seconds. Use a fixed name for each server and not one for each start, and limit the sum in the database.
+5. **A ticket never changes the row (Medium, High).** A number above the last one in the database counts as no ticket (SEC-046). Only the count of newcomers in a batch may raise the last number.
+6. **Few rights for `booking_app` (Low, Medium).** Today it can write the highest number and shut the line for good (SEC-046, SEC-020). If a function of the owner makes the change, the server needs no right to write the table, and the function can limit each step. The new tables need the same care.
+7. **A limit for newcomers who wait for a batch (Low, Medium).** Otherwise they fill the memory while the row is slow. Beyond the limit they hear `busy`. No number is told before its change is saved, and none from a change whose answer was lost.
+8. **One line for each run:** then the run has to exist before it gets a line, or a client fills the table with invented ones. And the speed must not be shared equally between lines: one client could stand in a hundred quiet ones and take the door away from the popular train. It is worth it all the same, because SEC-048 then hits one train instead of all.
+9. **SEC-048 gets worse with more servers,** because they give out numbers faster, and the door stays as slow. A limit in the balancer helps only where it sees real addresses (SEC-015).
+
+### The balancer (0026, 0028)
+
+10. **Its log must not hold booking ids or keys (Medium, High).** The usual log line of HAProxy has the whole path, and until sign-in an id in it is enough to cancel a booking (SEC-017). Write a log format without the path, and never catch `idempotency-key`, `queue-ticket` or `payment-signature`.
+11. **Payments need a way of their own through the balancer (Medium, High).** 0028 says that payment messages are never refused. But a queue in front of a full server serves first come, first served, so a crowd that only hears `queued` keeps them out. Give them their own share of each server, or a higher place in the queue, and test it during a flood.
+12. **Trust one address and no network with others in it (Medium, High).** Everything in a trusted network may choose its own address: the load tool, the simulated provider. The balancer replaces `X-Forwarded-For` and also removes `Forwarded`, and the servers have no port to the outside. The check of the host must go on using the header `Host` itself, and nothing that `trustProxy` changes.
+13. **Whoever chooses the key chooses the server (Low, Medium).** Keys come from the client, so a flood can be aimed at one server. Limit the connections of each, and read bodies completely in the balancer, with a time limit, before a server gets the request. Otherwise a few slow senders fill one server.
+14. **A sick server keeps its keys (Low, Medium).** If only one server has lost the database, it still says that it takes requests, and each repeat with the same key goes back to it. So it has to notice that the others are alive, for example from their notes in the shared table, and take itself out.
+15. **404 also means "I do not know this path" (Low, Medium).** An older version or a wrong path looks like a server that shuts down, and if all three say it, nobody is served. Let the servers say something that only they say, and try an update from a version without the path. The path should not be open to the outside.
+16. **The control of HAProxy** (statistics, draining by command) belongs in a file socket inside the container, never on a network port (Medium, High). The image is pinned with its digest and gets the same `few-freedoms` as ours, and a fixed limit of connections for the whole program.
+17. **A new `QUEUE_SECRET` cannot come in by a rolling restart.** While the servers have different ones, everybody whose ticket meets the other secret loses their place. Accept the old one for an hour, or change it only without a line.
+
+### Connections (0026)
+
+18. **Keep room for the worker and the owner (Low, Medium).** No user has a limit of its own now (`rolconnlimit` is -1 for all), so the servers could take all 200, and then no hold ends and no refund goes out. Give `booking_app` a limit that leaves room for the worker, the setup and one more server during a restart.
+19. **Three servers bring 24 sales at once to the same two cores, instead of 8.** The sign for "busy" is a queue for connections in one server, so the database may be full before any server slows its door. Measure it, or divide the 8.
+
+### The broker (0027)
+
+20. **Signatures end after five minutes (Medium, Medium).** `isSigned()` refuses older ones, and a message may wait in the broker for an hour. The receiver would refuse it every time it comes. Give these messages a purpose and an age of their own, and rely on the saved ids against repeats. Do not take the signature away, or whoever reaches the broker can write to passengers.
+21. **NATS asks for no password unless it is told to (Medium, High).** One user who may only send and one who may only read, no port to the outside, also not the one for monitoring.
+22. **It keeps names and booking ids on a disk (Low, High).** Set the longest age and the largest size. When it is full it has to refuse new messages, so that they wait in the outbox, and not drop old ones. A message that the receiver can never handle must end up somewhere after some tries, with an error in the log.
 
 <!-- Format for each finding:
 
