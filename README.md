@@ -22,7 +22,8 @@ docker compose up --build --wait --detach
 ```
 
 If port 5432 is taken, or Docker says "ports are not available", create a file named `.env` next to `compose.yaml` with the line
-`DB_PORT=15432`, or another free port. Then run the last command again.
+`DB_PORT=25432`, or another free port. Then run the last command again. On Windows, a port can also be reserved by the system, and which ones may change with every restart:
+`netsh interface ipv4 show excludedportrange protocol=tcp` lists them. So if `npm test` cannot reach the database one day, choose a port outside these ranges.
 
 This starts PostgreSQL, creates the tables and a demo train, then starts the server, the worker and the simulated programs outside. Check it:
 

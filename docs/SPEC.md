@@ -37,7 +37,7 @@ Goals, with what was measured for them ([BENCHMARKS.md](BENCHMARKS.md)).
 
 | Target | Value | Checked at | Measured | Record |
 |---|---|---|---|---|
-| Violations of any invariant | Zero, always | Every gate | None in any run of Gate 4 | |
+| Violations of any invariant | Zero, always | Every gate | None in any run of [BENCHMARKS.md](BENCHMARKS.md) | |
 | Simulated users in the opening minute | 100,000 | Gate 4 | 100,000 | PLAN.md |
 | Hold requests from admitted users, slowest 1 in 100 | Answered within 0.5 seconds | Gate 4 | 0.40, 0.46 and 0.51 seconds: kept in two of three runs. It does not cover the time in line before, which was about 6 minutes for the slowest 1 in 100 | [0006](decisions/0006-laptop-and-half-second-target.md) |
 | Failed requests when an instance is killed | Under 1% | Gate 5 | Not yet | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
