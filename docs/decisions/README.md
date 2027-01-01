@@ -51,3 +51,7 @@ For each of the 2-3 options: cost, failure mode, and what we would measure.
 - [0022: In the rush, a waiting room lets people in by number](0022-waiting-room.md) (provisional)
 - [0023: The server remembers "sold out" in its own memory, and never a free berth](0023-what-is-cached.md) (provisional)
 - [0024: One server process, and database connections of their own for each kind of work](0024-one-process-and-separate-pools.md) (provisional)
+- [0025: Several servers share one line, kept in one row of PostgreSQL](0025-one-line-for-several-servers.md) (provisional, not built yet)
+- [0026: HAProxy spreads the requests over three servers](0026-a-load-balancer-in-front.md) (provisional, not built yet)
+- [0027: Messages to passengers go through NATS, refunds do not](0027-messages-through-a-broker.md) (provisional, not built yet)
+- [0028: When there is too much to do, the least important work is given up first](0028-what-is-given-up-first.md) (provisional, not built yet)

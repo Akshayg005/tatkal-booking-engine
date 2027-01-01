@@ -21,6 +21,8 @@ lets in a fixed number of people per second ([0022](decisions/0022-waiting-room.
 The load tool ([0021](decisions/0021-own-load-tool.md)) is built: [rush.ts](../bench/rush.ts) starts the service and the crowd in containers of their own, [people.ts](../bench/people.ts) plays the
 people, [summary.ts](../bench/summary.ts) turns what they saw into numbers, [profile.ts](../bench/profile.ts) reads what the server's thread was doing, and [check.ts](../bench/check.ts) compares it with the database. [people.test.ts](../tests/people.test.ts) tries it against servers whose delays we know, and [rush-check.test.ts](../tests/rush-check.test.ts) plants violations.
 
+**Gate 5, not built yet,** is about several servers, and about what happens when one of them dies in the middle of the rush. See [what Gate 5 adds](#what-gate-5-adds) at the end.
+
 ## Components
 
 ```mermaid
@@ -277,3 +279,38 @@ sequenceDiagram
     S-->>C: 503 unavailable, with no internal details
   end
 ```
+
+## What Gate 5 adds
+
+Only a plan so far: the records are provisional, and there is no code. Dashed boxes are new, the others exist.
+
+```mermaid
+flowchart LR
+  client[Client] --> balancer[Load balancer<br/>HAProxy]
+  provider[Payment provider<br/>simulated] -->|signed messages| balancer
+  balancer -->|bookings by their key,<br/>the rest in turn| server1[Server 1]
+  balancer --> server2[Server 2]
+  balancer --> server3[Server 3]
+  server1 & server2 & server3 -->|sales, and the numbers<br/>of the one line| db[(PostgreSQL)]
+  worker[Worker] --> db
+  worker -->|refunds| provider
+  worker -->|messages| broker[Message broker<br/>NATS]
+  broker --> passengers[Messages to passengers<br/>simulated]
+  classDef new stroke-dasharray: 5 5
+  class balancer,server2,server3,broker new
+```
+
+| Part | Today | With Gate 5 | Record |
+|---|---|---|---|
+| Servers | One. If it dies, nobody can buy until it is back | Three, which can be replaced one after the other | [0026](decisions/0026-a-load-balancer-in-front.md) |
+| The address for clients | The server itself, on port 3000 | The load balancer. The servers have no port to the outside any more | [0026](decisions/0026-a-load-balancer-in-front.md) |
+| The waiting room | In the memory of the server, saved once a second | One row in PostgreSQL for all servers. Each one answers "queued" from its copy | [0025](decisions/0025-one-line-for-several-servers.md) |
+| "Sold out" from memory | One memory | One for each server, and each learns it for itself. Copies of one request reach the same server, unless the set of servers has just changed | [0026](decisions/0026-a-load-balancer-in-front.md), [0028](decisions/0028-what-is-given-up-first.md) |
+| "Do you still take new requests?" | Does not exist: `/health` asks about the database | A question of its own for the balancer | [0026](decisions/0026-a-load-balancer-in-front.md) |
+| Messages to passengers | From the outbox straight to the receiver | From the outbox through the broker. The receiver ignores what it knows | [0027](decisions/0027-messages-through-a-broker.md) |
+| Refunds | From the outbox straight to the provider | The same | [0027](decisions/0027-messages-through-a-broker.md) |
+| Limits for waiting | Spread over the code and compose.yaml | Written down together, each one shorter than the one around it, and a fixed order in which work is given up | [0028](decisions/0028-what-is-given-up-first.md) |
+
+What stays as it is: the rules in the database that protect I1 to I6, the worker (several of them already get along), and the tables of bookings, payments and events.
+
+Then come three demos: one of three servers is killed in the busiest second, all three are replaced one after the other while people buy, and one message arrives twice. And one measurement: one, two and three servers under the same rush.

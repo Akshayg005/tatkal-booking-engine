@@ -2,6 +2,7 @@
 
 **Gates 2 and 3 are built.** Their sign-off by Akshay comes together with that of the later gates. Gates 0 and 1 are signed off.
 **Gate 4, in progress.** The records 0016 to 0024 are provisional.
+**Gate 5** is only planned: the records 0025 to 0028 are written and provisional, and [MAP.md](MAP.md#what-gate-5-adds) shows what it adds. Nothing of it is built.
 
 ## Done
 
@@ -43,8 +44,7 @@
   The waiting room (0022) is built. Its first audit and attack led to changes: everybody keeps their place after `busy`, a crash or a forged number. The server now opens its database connections before it takes requests,
   and keeps them (0024). The load tool plays people who wait in the room. It lets in 100 people a second, which is only a starting point. First runs with it showed that nearly
   everybody stood in line only to hear "sold out". Now they hear it at once from memory, before they take a number (0023), and the door skips the numbers of those who left (0022). An attack of this change found three gaps: in turns that were renewed with `busy`, and in a repeated request
-  that heard "sold out" while its first copy got a berth. They are closed (0022, 0023). The first full rushes showed a second crowd half a minute after the first, because everybody in line was told the same pause. Now they come back at different times (0022), which still has to be measured. Next: an audit and an attack of the repair,
-  the cause of single stalls of one to three seconds that these runs showed, and then all measurements again.
+  that heard "sold out" while its first copy got a berth. They are closed (0022, 0023). The first full rushes showed a second crowd half a minute after the first, because everybody in line was told the same pause. Now they come back at different times (0022). That has been audited and measured: the second crowd is gone. Next: the numbers go into BENCHMARKS.md, and the door gets its final speed.
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates
@@ -60,7 +60,7 @@
   again, each refund goes out when its next try is due, at most 5 minutes later. If that is too slow, pause the lanes together. One healthy refund behind 40 that
   hang waited 51 seconds (one run).
 - **A clock that is set back:** the order of events comes from the database's clock (0018), so a later event of a booking can then carry the lower id. Keep that clock in step gradually, never by jumps.
-- **Gate 5, one line for two servers:** each server counts for itself, so two of them give out the same numbers in the waiting room. That breaks the order, but no promise (0022).
+- **Gate 5, one line for two servers:** each server counts for itself, so two of them give out the same numbers in the waiting room. That breaks the order, but no promise (0022). The plan for it is in 0025.
 - **Waitlist after departure:** nothing checks when a train leaves, so whoever is still in line then stays `waiting`.
 - **Gate 4, the lock of the waitlist:** freeing berths of the same class on the same train takes turns (0020). Measure it when many holds end together. If a buyer's unfinished sale is in the way, cancelling waits for it, and gives up after 2 seconds without having changed anything.
 - **Gate 4, floods of one kind (SEC-042):** whoever keeps 50 requests waiting for one kind of work still shuts out others who want the same: 60 connections that read unknown ids, or that
