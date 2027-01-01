@@ -26,7 +26,7 @@ A fixed share and a fixed order. The shares are there already: each kind of work
 | 2nd | New places on a waitlist | `busy`, and their turn stays open (0022) |
 | 3rd | New holds | `queued`: the door slows down to a tenth (0022), with several servers each one its own part (0025), and nobody loses their place |
 | 4th | Reading and cancelling one's own booking | `busy`, and the same request can be sent again |
-| Never | Payment messages, refunds, ending holds | They may take longer, but they are not refused as long as the database answers |
+| Never | Payment messages, refunds, ending holds | They may take longer, but they are not refused as long as the database answers. Behind a balancer, payment messages need their own share of each server: a queue in front of a full server serves first come, first served, and a crowd that only hears `queued` would keep them out |
 
 **Why this order:** whoever has paid comes before whoever wants to pay. And ending holds is what makes berths free again, so an overload that stops it makes itself worse.
 

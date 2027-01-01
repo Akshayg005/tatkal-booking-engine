@@ -27,6 +27,7 @@ NATS with JetStream and `sync_interval: always`, for the messages to passengers.
 - **Refunds never go through the broker alone.** They are done only when the payment provider has answered with their id (0017, I6). A confirmed message says only that somebody has it, not that the money went back.
 - **What must stay in order: the events of ONE booking,** such as "confirmed" before "cancelled". Nothing else. The broker does not promise even that after a repeat, so the order lies in the ids, as today: the receiver keeps the highest id for each booking, and an older one does not
   replace it. NATS would keep the order also after a repeat, but only if it hands out one message at a time (`MaxAckPending: 1`). Then one slow message holds up those of everybody.
+- **The signature must last as long as a message may wait.** Today's signatures are refused after five minutes (0017), so a message that waits longer in the broker would be refused each time it comes. These messages need a purpose and an age of their own, and repeats are caught by their saved ids.
 - **A message that nobody has confirmed within 30 seconds is sent again** (the default). So the receiver has to be done with it earlier, or say that it is still at work.
 - **The receiver ignores what it knows.** The broker drops repeats by their id only for about two minutes, and a worker can be away for longer. So the receiver saves the ids that it has handled, together with what it did.
 - **If the broker is away,** the outbox waits, and nothing is lost. The sale of berths does not notice.

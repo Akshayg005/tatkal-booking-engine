@@ -43,13 +43,15 @@ The settings below come from the [manual of 3.4](https://docs.haproxy.org/3.4/co
     the database saves a booking just after the server gave up on it, unless that takes longer than 5 seconds. 0015 already tells clients to repeat with the same key after "sold out". It does not say when, so the README has to. A client that does not do it is in the same place as with (a).
 - **Its own question about health.** `/health` says 503 when the DATABASE is away. A balancer that follows it would take out all three servers at once, and with them the answers that need no database. So it asks another
   question: "do you still take new requests?" Only a server that is shutting down says no. `/health` stays for people and for Compose.
-  - "No" is a 404, with `http-check disable-on-404`: the server gets nothing new after a single check, and finishes what it has. A 503 would need three failed checks. The balancer asks every 2 seconds, unless told otherwise.
+  - **Corrected on 2027-01-02:** "no" is a 200 with a header of its own (`x-shutting-down`), and the balancer is told to look for it (`http-check expect error-status L7OKC`, to be checked against the version that we pin). The server then gets nothing new after a single check, and finishes what it has. The first plan was a 404 with `http-check disable-on-404`.
+    But HAProxy cannot tell that from a path that a server does not know, for example an older version during an update, and if all servers say it, nobody is served. A 503 would need three failed checks. The balancer asks every 2 seconds, unless told otherwise.
   - The check has to be written out in full (`http-check send` with method, path, HTTP/1.1 and a Host), or our `ALLOWED_HOSTS` refuses it.
 - **Shutting down:** first say no to the balancer, then wait until it has noticed (more than one check, so more than 2 seconds), then stop. That takes longer than today's limits allow (8 seconds in the server, 10 in Compose), so both have to grow.
 - **Three services with names of their own** in `compose.yaml`, and not three copies of one: Compose replaces all copies at the same time, so there would be no rolling restart. Only the balancer has a port to the outside.
 - **Database connections:** each server keeps 22 open (0024), so three have 66, and a worker may open up to 10 more. PostgreSQL allows 100, and our tests alone may need 93. So one laptop cannot run three servers and the tests beside each other.
   Provisional: `max_connections` goes to 200 with Gate 5. What that costs in memory is not known yet, so the database's memory and the speed of one server are measured before and after the change. The numbers of Gate 4 stay at 100.
 - **Who is asking:** the balancer overwrites `X-Forwarded-For` (`http-request set-header`) instead of adding to it, and deletes `X-Forwarded-Host` and `X-Forwarded-Proto`. The server believes only the balancer's address. Otherwise anybody could choose their own address (SEC-015).
+  - On this laptop that will probably not be enough to tell clients apart: a request from outside comes to our containers from the address of Docker's gateway, whoever sends it, and the balancer will be one of these containers. To be tested with two clients that have addresses of their own.
   Fastify's `trustProxy` wants an address or a network: a host name stops the start, and a number would trust nobody. So the balancer needs a fixed address or a network of its own.
 - **`ALLOWED_HOSTS`** has to know the name that the balancer's check uses, and the payment provider has to send its messages to the balancer (`SERVER_URL`).
 - **Sending a request again:** only if the server never took the connection, and once (`retries 1`, `option redispatch`; repeating only after a failed connection is the default). So requests that a killed server had already taken fail, and the client repeats them. Every POST of ours is safe to repeat, but only a client knows how
@@ -69,7 +71,7 @@ A prediction, written before anything was built, so that the measurement can pro
 
 ### What only a test can show
 
-How evenly the keys are spread over three servers. How long it takes until a killed container gets nothing more. What a client hears when a server dies in the middle of its request. Whether draining by command behaves like the 404. And that 3.4.11 behaves like 3.4.0, whose source was read.
+How evenly the keys are spread over three servers. How long it takes until a killed container gets nothing more. What a client hears when a server dies in the middle of its request. Whether draining by command behaves like the header. And that 3.4.11 behaves like 3.4.0, whose source was read.
 
 ## Akshay's reasoning
 
