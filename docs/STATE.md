@@ -45,7 +45,7 @@
   everybody stood in line only to hear "sold out". Now they hear it at once from memory, before they take a number (0023), and the door skips the numbers of those who left (0022). An attack of this change found three gaps: in turns that were renewed with `busy`, and in a repeated request
   that heard "sold out" while its first copy got a berth. They are closed (0022, 0023). The first full rushes showed a second crowd half a minute after the first, because everybody in line was told the same pause. Now they come back at different times (0022). That has been audited and measured: the second crowd is gone.
   The door lets in 80 people a second, provisionally (0022). The numbers are in [BENCHMARKS.md](BENCHMARKS.md) and the README: 100,000 people without a broken promise, but the 0.5 seconds were kept in only two of three runs. The system is full between 400 and 500 people a second, and then it is the database.
-  Still open for the exit of Gate 4: whether two of three runs are enough, or what else should change. What was learned about the five ways to handle a race is a note in 0013.
+  Still open for the exit of Gate 4: whether two of three runs are enough, or what else should change. What was measured about the five ways to handle a race is a note in 0013, and does not change its decision.
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates

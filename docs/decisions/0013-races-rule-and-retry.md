@@ -30,6 +30,15 @@ The other four are built only in `bench/`, and race under the same conditions: `
 **The price.** In two runs, the lock on one berth sold 17% and 3% more berths per second, and its buyers needed fewer tries (1.2
 instead of 1.5). The same way moved by up to 16% between the runs, so the real gap is uncertain. The other three were clearly slower.
 
+**Measured again in Gate 4 (2027-01-01).** The decision above has not changed through this.
+
+- **The order depends on how many processor cores the database has.** Since 2026-12-29 it has 2, and there the lock on the train run sold the most: 149 berths a second, the lock on one berth 121, and our rule 109. Without that limit, on the same day and with the same code, the old
+  order came back: 142, 382 and 355. One run each, with 40 buyers at once ([BENCHMARKS.md](../BENCHMARKS.md#7-the-race-for-berths-with-the-holds-of-gate-3)).
+- **Through the whole server there was no difference by our rule for gains** (all three runs better, and by at least 20%). The server has 8 connections for sales, and the waiting room lets people in one after the other. With 200 people let in a second, 99 of 100 had their answer within 540, 889 and 1,048 ms
+  with the rule, and within 412, 549 and 765 ms with a lock on one berth in memory. For two of the three seeds the lock was faster, and for one it was slower. The train was full after 11 to 12 seconds either way, and no buyer heard "just sold". The form with the lock is not in the repository, so these numbers
+  cannot be measured again by a command, and are not in BENCHMARKS.md.
+- **Not measured:** the lock on the train run through the whole server.
+
 Node runs our code on one thread, but that does not prevent races. While one request waits for the database, others go on, so
 two requests can both have looked before either of them has booked.
 
@@ -45,4 +54,4 @@ when this was decided.
 
 The two fastest ways race again in the Gate 4 rush, through the whole server. If the lock on one berth then sells clearly more berths
 per second, or its slowest 1% is clearly faster, without extra failures, the server switches to it. It would be a lock in memory for
-one berth on one day: that needs no new right, and does not hide the berth on other days. It must look again once it has the lock. This form has not been raced yet.
+one berth on one day: that needs no new right, and does not hide the berth on other days. It must look again once it has the lock. This form was raced in Gate 4: see above.
