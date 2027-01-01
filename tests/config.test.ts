@@ -10,7 +10,7 @@ const GOOD = { DATABASE_URL, PAYMENT_SECRET, QUEUE_SECRET };
 test('config has safe defaults', () => {
   assert.deepEqual(readConfig(GOOD), {
     databaseUrl: DATABASE_URL, host: '127.0.0.1', port: 3000, logLevel: 'info', holdSeconds: 300, paymentSecret: PAYMENT_SECRET,
-    queue: { secret: QUEUE_SECRET, perSecond: 100 },
+    queue: { secret: QUEUE_SECRET, perSecond: 80 },
     allowedHosts: ['127.0.0.1', 'localhost', '[::1]'],
   });
 });

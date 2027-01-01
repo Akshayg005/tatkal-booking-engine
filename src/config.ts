@@ -4,6 +4,9 @@ import type { Outside } from './jobs.ts';
 import type { Passwords } from './migrate.ts';
 import type { QueueOptions } from './waiting-room.ts';
 
+/** How many people the waiting room lets in per second, unless QUEUE_PER_SECOND says otherwise. Provisional, from the rushes measured for 0022. */
+export const DOOR_PER_SECOND = 80;
+
 export interface Config {
   databaseUrl: string;
   host: string;
@@ -32,7 +35,7 @@ export function readConfig(env: NodeJS.ProcessEnv): Config {
     logLevel: env.LOG_LEVEL ?? 'info',
     holdSeconds: readNumber(env, 'HOLD_SECONDS', HOLD_SECONDS, 3600),
     paymentSecret,
-    queue: { secret: queueSecret, perSecond: readNumber(env, 'QUEUE_PER_SECOND', 100, 100_000) }, // A starting point. The saturation curve decides (0022).
+    queue: { secret: queueSecret, perSecond: readNumber(env, 'QUEUE_PER_SECOND', DOOR_PER_SECOND, 100_000) },
     allowedHosts: readAllowedHosts(env),
   };
 }

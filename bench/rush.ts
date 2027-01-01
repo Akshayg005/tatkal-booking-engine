@@ -21,6 +21,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { Client } from 'pg';
 import { findProblemsNow } from '../chaos/check.ts';
+import { DOOR_PER_SECOND } from '../src/config.ts';
 import { createPools } from '../src/db.ts';
 import { migrate } from '../src/migrate.ts';
 import { compareWithTold, type Comparison } from './check.ts';
@@ -44,7 +45,7 @@ const crowd: Crowd = {
 };
 const PROGRAMS = number(options.programs, 3); // That play the crowd. One processor core each.
 const PATIENCE = number(options.patience, options.short ? 15 : 30) * 1_000;
-const DOOR = number(options.door, 100); // As in src/config.ts.
+const DOOR = number(options.door, DOOR_PER_SECOND);
 const NAME = `tatkal-rush-${process.pid}`;
 const PASSWORDS = { booking_app: 'only-for-rush-app', booking_worker: 'only-for-rush-worker' };
 const [PAYMENT_SECRET, OUTSIDE_SECRET, QUEUE_SECRET] = [randomUUID(), randomUUID(), randomUUID()];

@@ -84,10 +84,10 @@ If too much is going on at the same moment, the answer is `503 busy`. Send the s
 
 ## When many people come at once
 
-The server lets in 100 booking requests a second. If more people come, they wait in a waiting room. The answer is then `202`, and nothing is booked yet:
+The server lets in 80 booking requests a second. If more people come, they wait in a waiting room. The answer is then `202`, and nothing is booked yet:
 
 ```json
-{"status":"queued","ahead":412,"askAgainInSeconds":5,"ticket":"<ticket>"}
+{"status":"queued","ahead":412,"askAgainInSeconds":6,"ticket":"<ticket>"}
 ```
 
 Wait for `askAgainInSeconds`, then send the same request again, with the same `idempotency-key` and with the ticket in the header `queue-ticket`:

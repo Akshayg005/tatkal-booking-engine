@@ -1,6 +1,6 @@
 # 0022: In the rush, a waiting room lets people in by number
 
-- **Date:** 2026-12-29, changed on 2026-12-31 (the door goes on slowly while the sales are busy, and people come back at different times)
+- **Date:** 2026-12-29, changed on 2026-12-31 (the door goes on slowly while the sales are busy, and people come back at different times) and on 2027-01-01 (80 people a second instead of 100)
 - **Gate:** 4
 - **Status:** provisional: picked by Claude so that work could start, waiting for Akshay to accept or change it
 
@@ -51,14 +51,14 @@ walks straight in and then hears `busy` would come back without a number, and en
 - **If the database is away for a moment,** the door stops, and people keep waiting instead of failing.
 - **Only holds go through the room.** Payments, cancelling, reading and `/health` do not, and have database connections of their own (0024).
 - The rate comes from the saturation curve: clearly below the point where answers get slow. Whoever wants the waitlist goes through the room as well, and joining a line costs the database more than
-  being told "sold out". So the rate comes from a curve with people who wait. Until that is measured, it is 100 people a second, a starting point (`QUEUE_PER_SECOND`).
+  being told "sold out". So the rate comes from runs with people who wait. It is 80 people a second (`QUEUE_PER_SECOND`), and provisional: see "How fast the door is".
 
 ### Details that the tests hold on to
 
 - **When a turn is over.** The server keeps its door number of each of the last 90 seconds. A turn is over if the door had passed the number 90 seconds ago. Only seconds in which the door was
   open count, because a door that stops for longer than that would otherwise cost everybody the turn they could not use. When nobody comes for a while, the door stands still, and the turn of whoever came last stays open for that much longer.
-- **No ticket lasts longer than an hour,** whatever the door does. Otherwise a door that keeps stopping would keep a turn open for ever. 100,000 people at 100 a second need 17 minutes, so an hour leaves
-  plenty. A line of more than 360,000 people would need a higher rate, or a longer limit.
+- **No ticket lasts longer than an hour,** whatever the door does. Otherwise a door that keeps stopping would keep a turn open for ever. 100,000 people at 80 a second need 21 minutes, so an hour leaves
+  plenty. A line of more than 288,000 people would need a higher rate, or a longer limit.
 - **No number before the saved ones are read.** A server that starts while the database is away would begin at 0 again, and give the numbers of old tickets to new people. So until then everybody hears
   `busy`, and tickets stay good.
 - **No number that is not saved as taken.** The server saves a reserve first: what the door lets in within a second, or twice what the last moments used, whichever is more. When half of it is
@@ -142,10 +142,26 @@ The ways were compared in a model in invented time, with the real waiting room a
 - **15 to 45 seconds** would do for the rush that we measure. With a line of 90,000, it would not.
 - **Up to 90 seconds** gains little, and a turn would have to stay open for two minutes.
 
-In the model nobody came too late for their turn, in any of these ways. None of this has been measured on the real server yet.
+In the model nobody came too late for their turn, in any of these ways. On the real server, the second crowd is gone: see the next part.
 
 **A save that fails in a crowd.** In the rush with a door of 100, saving the numbers failed once, because no answer had come for a second. When that was, the files do not say. A test showed that the database need not be slow for that: if the server's own thread is busy for over a second in one go, the time
 limit ends the save before the thread reads the answer. The door then stood still for about 0.13 seconds, because the next save follows at once. So nothing was changed there.
+
+### How fast the door is
+
+**80 people a second, provisional.** Before this it was 100, a starting point. Measured on 2026-12-31 and 2027-01-01 with 100,000 people in a minute, 30% of them asking for the waitlist and 1% for a quiet train, with the crowd, the server
+and the database on one laptop. Only runs in which the load tool kept up are in this table. [BENCHMARKS.md](../BENCHMARKS.md) has every run, with those that do not count.
+
+| Door | Runs that count | Of those let in, 99% answered within | The last person heard their final answer after | Wait for the quiet train, half / 99% | Most requests a second, in the opening / after it |
+|---|---|---|---|---|---|
+| 100 | 2 | 509 and 575 ms | 348 and 352 s | 172 and 173 s / 286 and 289 s | 3,572 / 2,913 |
+| **80** | 3 | 400, 463 and 506 ms | 426, 430 and 434 s | 210 to 225 s / 364 to 373 s | 3,544 / 2,986 |
+
+- **Why not 100.** It missed the target of 0.5 seconds (0006) both times. Nearly everybody who is let in joins the line for a berth, and that line serves one person at a time. At 100 a second it has little left for a bad moment.
+- **80 is better, but not safe.** It kept the target in two of three runs, and missed it by 6 ms in the third. In that run, the slow answers were spread over the whole rush, mostly in seconds in which the laptop was busier than usual.
+- **The price:** the last answer comes about 80 seconds later, and half of those who want the quiet train wait about 40 to 50 seconds longer. So 80 is a trade: a faster answer once it is your turn, for a longer wait until then.
+- **A steady crowd would allow more.** With a line that is always there, but without an opening rush, 150 people a second kept the target in three of three runs, and 200 in one of three. The rush is harder, so it decides.
+- **The open end of the curve.** Without a door, this laptop answered 99 of 100 within half a second up to 400 people a second, but not at 500. There the database used both of its cores all the time in two of three runs.
 
 ### If the numbers are ever wrong
 
