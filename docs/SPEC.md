@@ -22,7 +22,7 @@ Agreed with Akshay in the Gate 0 interview on 2026-12-23. Changing anything here
 | I3, retried requests | All tests in [repeats.test.ts](../tests/repeats.test.ts) and [adversarial/repeats.test.ts](../tests/adversarial/repeats.test.ts) whose name starts with "I3" |
 | I3, payments | All tests in [payments.test.ts](../tests/payments.test.ts) whose name starts with "I3", and the random test above |
 | I6 | All tests in [payments.test.ts](../tests/payments.test.ts) with "I6" in their name, and the random test above: every payment is used, or its refund is written down. All tests in [worker.test.ts](../tests/worker.test.ts): a refund that is written down is sent until the provider says yes, and a payment is never both used and refunded |
-| I5 | None yet. The README has no measured numbers |
+| I5 | No test. Each measured number in the README has its command beside it, and is in [BENCHMARKS.md](BENCHMARKS.md) with the commit and the runs that do not count |
 
 `npm test` runs all of them, with 200 random sequences. `npm run test:invariants -- 5000` runs 5,000.
 
@@ -33,15 +33,15 @@ also not the same as a power cut, because the operating system keeps what was al
 
 ## Target numbers
 
-Goals, not measurements. None of these has been measured yet.
+Goals, with what was measured for them ([BENCHMARKS.md](BENCHMARKS.md)).
 
-| Target | Value | Checked at | Record |
-|---|---|---|---|
-| Violations of any invariant | Zero, always | Every gate | |
-| Simulated users in the opening minute | 100,000 | Gate 4 | PLAN.md |
-| Hold requests from admitted users, slowest 1 in 100 | Answered within 0.5 seconds | Gate 4 | [0006](decisions/0006-laptop-and-half-second-target.md) |
-| Failed requests when an instance is killed | Under 1% | Gate 5 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
-| Recovery after an instance is killed | Within 10 seconds | Gate 5 | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
+| Target | Value | Checked at | Measured | Record |
+|---|---|---|---|---|
+| Violations of any invariant | Zero, always | Every gate | None in any run of Gate 4 | |
+| Simulated users in the opening minute | 100,000 | Gate 4 | 100,000 | PLAN.md |
+| Hold requests from admitted users, slowest 1 in 100 | Answered within 0.5 seconds | Gate 4 | 0.40, 0.46 and 0.51 seconds: kept in two of three runs. It does not cover the time in line before, which was about 6 minutes for the slowest 1 in 100 | [0006](decisions/0006-laptop-and-half-second-target.md) |
+| Failed requests when an instance is killed | Under 1% | Gate 5 | Not yet | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
+| Recovery after an instance is killed | Within 10 seconds | Gate 5 | Not yet | [0007](decisions/0007-versions-linter-and-failure-targets.md) |
 
 ## Hardware and load
 

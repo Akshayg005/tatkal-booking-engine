@@ -39,12 +39,13 @@
   Measured without a waiting room: the search for a free berth filled the database. It now makes one list of the taken berths,
   and so does the rule for joining the waitlist (0024).
   The second change was measured with 30 of 100 people asking for the waitlist. The database had about half as much to do at 100 and 200 people a second. At 400 a second, twice as many people got a place in line,
-  and fewer were left without a final answer. No answer time that a buyer sees counts as a gain, because the runs before the change differ too much from each other, or the change is too small. The time to get a
-  place in line at 400 a second was expected to fall below half a second, and did not. The numbers will be measured again for BENCHMARKS.md.
+  and fewer were left without a final answer. No answer time that a buyer sees counts as a gain. Both changes are in [BENCHMARKS.md](BENCHMARKS.md#4-two-optimisations-predicted-and-measured), predicted against measured.
   The waiting room (0022) is built. Its first audit and attack led to changes: everybody keeps their place after `busy`, a crash or a forged number. The server now opens its database connections before it takes requests,
   and keeps them (0024). The load tool plays people who wait in the room. First runs with it showed that nearly
   everybody stood in line only to hear "sold out". Now they hear it at once from memory, before they take a number (0023), and the door skips the numbers of those who left (0022). An attack of this change found three gaps: in turns that were renewed with `busy`, and in a repeated request
-  that heard "sold out" while its first copy got a berth. They are closed (0022, 0023). The first full rushes showed a second crowd half a minute after the first, because everybody in line was told the same pause. Now they come back at different times (0022). That has been audited and measured: the second crowd is gone. Next: the numbers go into BENCHMARKS.md, and the door gets its final speed.
+  that heard "sold out" while its first copy got a berth. They are closed (0022, 0023). The first full rushes showed a second crowd half a minute after the first, because everybody in line was told the same pause. Now they come back at different times (0022). That has been audited and measured: the second crowd is gone.
+  The door lets in 80 people a second, provisionally (0022). The numbers are in [BENCHMARKS.md](BENCHMARKS.md) and the README: 100,000 people without a broken promise, but the 0.5 seconds were kept in only two of three runs. The system is full between 400 and 500 people a second, and then it is the database.
+  Still open for the exit of Gate 4: whether two of three runs are enough, or what else should change. What was learned about the five ways to handle a race is a note in 0013.
 - Akshay accepts or changes the records 0016 to 0024, and the code follows. Then the sign-off of Gates 2 to 4.
 
 ## To settle in later gates

@@ -3,12 +3,12 @@
 A backend for the Tatkal rush, when far more people than berths arrive at the same moment.
 Built with Node.js, TypeScript and PostgreSQL.
 
-**Status: Gate 3 of 7, being built.** Buyers can hold a berth for part of a journey at the same moment, repeat a request safely, read the
+**Status: Gate 4 of 7, being built.** Buyers can hold a berth for part of a journey at the same moment, repeat a request safely, read the
 booking and cancel it. A payment confirms the hold. A second program, the worker, frees berths that nobody paid for, pays refunds back and
-tells passengers. When a train is sold out, buyers can wait in line for a berth. The payment provider and the messages are simulated, and no real money
+tells passengers. When a train is sold out, buyers can wait in line for a berth. When too many people come at once, a waiting room lets them in one after the other. The payment provider and the messages are simulated, and no real money
 moves. Sign-in comes later. **Do not
-deploy it yet:** the passwords in `compose.yaml` are public, and anybody can hold as many berths as they like. All measured numbers are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). All load is
-simulated, on one laptop that also runs the server and the database.
+deploy it yet:** the passwords in `compose.yaml` are public, and anybody can hold as many berths as they like. All load is
+simulated, on one laptop that also runs the server and the database. What was measured is [below](#what-was-measured).
 
 ## Start it
 
@@ -110,6 +110,29 @@ The answer is then `409 sold_out`. In a rush, the server remembers this for up t
 their place there, and the ticket no longer counts. To wait for a berth, add `"waitlist": true` to the request. If a berth is free after all, you get it at once. If not, the
 answer has the status `waiting` and no coach or berth. As soon as a booking on this train is cancelled or runs out, its berth goes to the first in line
 whose whole journey fits. That person gets a message, and has 30 minutes to pay. Whoever cancels while they wait leaves the line.
+
+## What was measured
+
+All of this ran on **one laptop, which played the crowd and ran the server and the database at the same time.** The load is simulated. Your numbers will differ. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) has every run, also those that do not count, and why.
+
+**The rush.** 100,000 people want one of 576 berths within a minute, and 30 of 100 would also take a place on the waitlist. Three runs, in which the load tool kept up (seeds 2, 3 and 4):
+
+| | Measured |
+|---|---|
+| Whoever was let in had their answer, in 99 of 100 cases, within | 0.40, 0.46 and 0.51 seconds. The target is 0.5, so it was kept in two of three runs |
+| Before that, they stood in line for | about 3 and a half minutes (half of them), or up to about 6 (99 of 100) |
+| The last of the 100,000 had their final answer after | about 7 minutes |
+| Berths sold twice, payments lost, people passed over in line | none |
+
+```sh
+npm run rush -- --door 80 --waiting 30 --elsewhere 1 --patience 900 --seed 2
+```
+
+**How much it can take.** With no line in front, and people who come evenly, 99 of 100 were answered within half a second up to 400 people a second. At 500, the database was full, and many heard "busy". This command measures the 400:
+
+```sh
+npm run rush -- --people 24000 --seconds 60 --steady --door 100000 --waiting 30
+```
 
 ## Stop it
 
